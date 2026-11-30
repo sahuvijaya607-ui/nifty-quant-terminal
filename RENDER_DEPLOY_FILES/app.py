@@ -2212,8 +2212,8 @@ class MasterQuantEngine:
                 "bought_type": bought_type if is_bought_leg else None,
                 "call_inst": c_data.get("inst", {}),
                 "put_inst": p_data.get("inst", {}),
-                "call_trd_sym": c_data.get("inst", {}).get("trdSym"),
-                "put_trd_sym": p_data.get("inst", {}).get("trdSym"),
+                "call_trd_sym": c_data.get("inst", {}).get("symbol") or c_data.get("inst", {}).get("trdSym"),
+                "put_trd_sym": p_data.get("inst", {}).get("symbol") or p_data.get("inst", {}).get("trdSym"),
                 "call_ltp": c_ltp,
                 "call_chg": c_net_chg,
                 "call_oi": f"{c_oi:,}",
@@ -2579,19 +2579,19 @@ class MasterQuantEngine:
         if buy_ask <= 0:
             buy_ask = buy_ltp * 1.005
         buy_bid = float(buy_row.get("bid", 0.0) or 0.0)
-        # Marketable limit buy placed with buffer above ask matches instantly on top of book
-        exec_buy = round_to_tick(max(buy_ask + 0.60, buy_ltp * 1.015))
+        # Wide Marketable Limit buffer (+10% or +Rs 3.00) guarantees instant fill on NSE order book
+        exec_buy = round_to_tick(max(buy_ask + 3.00, buy_ltp * 1.10))
         exec_type = "MARKETABLE_INSTANT_FILL"
         slippage_saved = 0.0
 
-        # Selling at Best Bid matches instantly with the best buyer on NSE
+        # Selling at wide Marketable Limit buffer (-10% or -Rs 3.00) guarantees instant fill on NSE
         sell_bid = float(sell_row.get("bid", 0.0) or 0.0)
         if sell_bid <= 0:
             sell_bid = sell_ltp * 0.995
-        exec_sell = round_to_tick(min(sell_bid - 0.60, sell_ltp * 0.985)) if sell_bid > 0 else round_to_tick(sell_ltp * 0.985)
-        net_credit = round(exec_sell - exec_buy, 2)
+        exec_sell = round_to_tick(max(0.05, min(sell_bid - 3.00, sell_ltp * 0.90)))
+        net_credit = round(sell_ltp - buy_ltp, 2)
 
-        # Symbol generation for Kotak Neo F&O (Direct from Option Chain Instrument Master)
+        # Symbol generation for Kotak Neo F&O (Direct from Option Chain Instrument Master 'symbol' / 'trdSym')
         exp_str = self.pulse.get("next_expiry", "2026-11-23")
         try:
             exp_dt = datetime.strptime(str(exp_str)[:10], "%Y-%m-%d")
@@ -2601,39 +2601,65 @@ class MasterQuantEngine:
 
         sym_key = "put_trd_sym" if opt_type == "PE" else "call_trd_sym"
         inst_key = "put_inst" if opt_type == "PE" else "call_inst"
-        buy_symbol = (
-            buy_row.get(sym_key)
-            or buy_row.get(inst_key, {}).get("trdSym")
-            or buy_row.get("inst", {}).get("trdSym")
-            or buy_row.get("trdSym")
-            or f"NIFTY{exp_code}{buy_strike}{opt_type}"
-        )
-        sell_symbol = (
-            sell_row.get(sym_key)
-            or sell_row.get(inst_key, {}).get("trdSym")
-            or sell_row.get("inst", {}).get("trdSym")
-            or sell_row.get("trdSym")
-            or f"NIFTY{exp_code}{sell_strike}{opt_type}"
-        )
+
+        def _resolve_option_sym(row_obj, fallback_strike):
+            sym = (
+                row_obj.get(sym_key)
+                or row_obj.get(inst_key, {}).get("symbol")
+                or row_obj.get(inst_key, {}).get("trdSym")
+                or row_obj.get("inst", {}).get("symbol")
+                or row_obj.get("inst", {}).get("trdSym")
+                or row_obj.get("symbol")
+                or row_obj.get("trdSym")
+            )
+            if sym:
+                return str(sym)
+            raw_chain = self.pulse.get("option_chain") or {}
+            raw_list = raw_chain.get("put" if opt_type == "PE" else "call", [])
+            for item in raw_list:
+                inst = item.get("inst", {})
+                try:
+                    if int(float(inst.get("strkPrc", 0))) == int(fallback_strike):
+                        s_val = inst.get("symbol") or inst.get("trdSym")
+                        if s_val:
+                            return str(s_val)
+                except Exception:
+                    pass
+            return f"NIFTY{exp_code}{fallback_strike}{opt_type}"
+
+        buy_symbol = _resolve_option_sym(buy_row, buy_strike)
+        sell_symbol = _resolve_option_sym(sell_row, sell_strike)
 
         # Real execution via Kotak Neo API if in LIVE mode
         order_status = "KOTAK_API_PENDING"
         if self.execution_mode == "LIVE" and self.authenticated and self.client:
             try:
-                # 1. Place BUY OTM Wing First (Margin Benefit) with strict 0.05 Tick Size Formatting
+                # 1. Place BUY OTM Wing First (Margin Benefit): Try MKT first, fallback to wide Marketable Limit
                 exec_buy_fmt = f"{round_to_tick(exec_buy):.2f}"
                 exec_sell_fmt = f"{round_to_tick(exec_sell):.2f}"
 
                 res_buy = self.client.place_order(
                     exchange_segment="nse_fo",
                     product="NRML",
-                    price=exec_buy_fmt,
-                    order_type="L",
+                    price="0",
+                    order_type="MKT",
                     quantity=str(total_qty),
                     validity="DAY",
                     trading_symbol=buy_symbol,
                     transaction_type="B",
                 )
+                if not is_kotak_ok(res_buy):
+                    logger.warning(f"[ENTRY_BUY_FALLBACK] MKT rejected for {buy_symbol}, retrying Marketable Limit @ {exec_buy_fmt}")
+                    res_buy = self.client.place_order(
+                        exchange_segment="nse_fo",
+                        product="NRML",
+                        price=exec_buy_fmt,
+                        order_type="L",
+                        quantity=str(total_qty),
+                        validity="DAY",
+                        trading_symbol=buy_symbol,
+                        transaction_type="B",
+                    )
 
                 # Strict Safeguard: Verify BUY order was accepted BEFORE firing SELL order!
                 # If BUY failed or was rejected, ABORT to prevent naked short margin rejection!
@@ -2645,12 +2671,12 @@ class MasterQuantEngine:
                 if buy_ord_no:
                     self.terminal_order_ids.add(str(buy_ord_no))
                 
-                # Active Verification: Wait up to 3.0s for BUY order to reach 'complete' / 'traded' status
+                # Active Verification: Wait up to 5.0s for BUY order to reach 'complete' / 'traded' status
                 buy_filled = False
                 buy_rejected = False
                 buy_fill_reason = ""
                 if buy_ord_no:
-                    for _ in range(12):
+                    for _ in range(20):
                         time.sleep(0.25)
                         try:
                             rep = self.client.order_report()
@@ -2675,24 +2701,36 @@ class MasterQuantEngine:
 
                     if not buy_filled:
                         # If BUY timed out in open state, cancel the open order immediately to avoid late execution
-                        logger.warning(f"[SAFEGUARD] BUY order {buy_ord_no} not filled in 1.4s. Cancelling order!")
+                        logger.warning(f"[SAFEGUARD] BUY order {buy_ord_no} not filled in 5.0s. Cancelling order!")
                         try:
                             self.client.cancel_order(order_id=str(buy_ord_no))
                         except Exception as c_err:
                             logger.error(f"Failed to cancel unfilled BUY order: {c_err}")
                         raise ValueError(f"BUY order {buy_ord_no} timed out and was cancelled. Trade safely aborted (0 Demat positions)!")
 
-                # 2. Place SELL ATM Strike Second
+                # 2. Place SELL ATM Strike Second: Try MKT first, fallback to wide Marketable Limit
                 res_sell = self.client.place_order(
                     exchange_segment="nse_fo",
                     product="NRML",
-                    price=exec_sell_fmt,
-                    order_type="L",
+                    price="0",
+                    order_type="MKT",
                     quantity=str(total_qty),
                     validity="DAY",
                     trading_symbol=sell_symbol,
                     transaction_type="S",
                 )
+                if not is_kotak_ok(res_sell):
+                    logger.warning(f"[ENTRY_SELL_FALLBACK] MKT rejected for {sell_symbol}, retrying Marketable Limit @ {exec_sell_fmt}")
+                    res_sell = self.client.place_order(
+                        exchange_segment="nse_fo",
+                        product="NRML",
+                        price=exec_sell_fmt,
+                        order_type="L",
+                        quantity=str(total_qty),
+                        validity="DAY",
+                        trading_symbol=sell_symbol,
+                        transaction_type="S",
+                    )
                 
                 # Critical Two-Phase Verification: Verify Leg 2 in order report to detect RMS margin rejection!
                 time.sleep(0.3)
@@ -4125,6 +4163,18 @@ def api_manual_order():
         except Exception:
             exp_code = "26NOV"
         symbol = f"NIFTY{exp_code}{strike}{opt_type}"
+        # Prefer exact Weekly trading symbol directly from live Kotak option_chain
+        raw_chain = engine.pulse.get("option_chain") or {}
+        for item in raw_chain.get("put" if opt_type == "PE" else "call", []):
+            inst = item.get("inst", {})
+            try:
+                if int(float(inst.get("strkPrc", 0))) == int(strike):
+                    s_val = inst.get("symbol") or inst.get("trdSym")
+                    if s_val:
+                        symbol = str(s_val)
+                        break
+            except Exception:
+                pass
 
         # Match exact Kotak Neo symbol from live scrip search if available
         if engine.client and engine.authenticated:
