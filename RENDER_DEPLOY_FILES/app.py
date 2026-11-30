@@ -1923,10 +1923,17 @@ class MasterQuantEngine:
                         if datetime.strptime("09:30", "%H:%M").time() <= t_time <= datetime.strptime("14:30", "%H:%M").time():
                             if self.pulse.get("option_chain") is not None and (bull_pcr_ok or bear_pcr_ok):
                                 if self.pulse["signal"] in ["BULL_PUT_SPREAD", "BEAR_CALL_SPREAD"]:
-                                    self.last_evaluated_bar = bar_key
-                                    self.state["last_evaluated_candle_bar"] = bar_key
-                                    self.save_state()
-                                    self.trigger_trade(force=False, simulated_time=now_dt)
+                                    if now < getattr(self, "broker_failure_cooldown_until", 0):
+                                        continue_cooldown = int(self.broker_failure_cooldown_until - now)
+                                        logger.info(f"[ORDER_FAILURE_COOLDOWN] Skipping auto-trigger ({continue_cooldown}s remaining after prior broker rejection/timeout).")
+                                    else:
+                                        self.last_evaluated_bar = bar_key
+                                        self.state["last_evaluated_candle_bar"] = bar_key
+                                        self.save_state()
+                                        ok, trig_msg = self.trigger_trade(force=False, simulated_time=now_dt)
+                                        if not ok and any(k in str(trig_msg).lower() for k in ["rejected", "timed out", "cancelled", "exception", "failed", "error"]):
+                                            self.broker_failure_cooldown_until = now + 900
+                                            logger.warning(f"[ORDER_FAILURE_COOLDOWN] Broker execution failed ({trig_msg}). Pausing auto-retries for 15 minutes to prevent order spam.")
 
             # Minute-by-Minute Live Archiving (Zero Data Gaps!)
             if (is_mkt_open or force) and (now - getattr(self, "last_archive_time", 0) >= 60):
