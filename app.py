@@ -1932,8 +1932,8 @@ class MasterQuantEngine:
                                         self.save_state()
                                         ok, trig_msg = self.trigger_trade(force=False, simulated_time=now_dt)
                                         if not ok and any(k in str(trig_msg).lower() for k in ["rejected", "timed out", "cancelled", "exception", "failed", "error"]):
-                                            self.broker_failure_cooldown_until = now + 900
-                                            logger.warning(f"[ORDER_FAILURE_COOLDOWN] Broker execution failed ({trig_msg}). Pausing auto-retries for 15 minutes to prevent order spam.")
+                                            self.broker_failure_cooldown_until = now + 240
+                                            logger.warning(f"[ORDER_FAILURE_COOLDOWN] Broker execution failed ({trig_msg}). Pausing auto-retries until next 5m candle (240s).")
 
             # Minute-by-Minute Live Archiving (Zero Data Gaps!)
             if (is_mkt_open or force) and (now - getattr(self, "last_archive_time", 0) >= 60):
