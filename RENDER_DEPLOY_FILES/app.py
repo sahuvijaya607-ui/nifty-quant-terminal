@@ -1991,6 +1991,7 @@ class MasterQuantEngine:
                         self.save_state()
                     self.emas_seeded_for_today = False
                     self.last_ema_calc_time = 0
+                    self.eod_reconciled_today = False
 
                 is_mkt_open = (datetime.strptime("09:15", "%H:%M").time() <= now_dt.time() <= datetime.strptime("15:30", "%H:%M").time()) and (now_dt.weekday() < 5)
                 is_pre_mkt = (datetime.strptime("08:50", "%H:%M").time() <= now_dt.time() < datetime.strptime("09:15", "%H:%M").time()) and (now_dt.weekday() < 5)
