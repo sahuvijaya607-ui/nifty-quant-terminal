@@ -316,10 +316,10 @@
     </header>
 
     <!-- Main Content Container -->
-    <main class="max-w-7xl mx-auto px-4 sm:px-6 py-5 w-full flex flex-col gap-5 flex-grow">
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 py-4 w-full flex flex-col gap-3.5 flex-grow">
 
         <!-- 💼 2. REAL KOTAK NEO FUNDS & MARGIN TRACKING -->
-        <div class="order-1 bg-gradient-to-r from-slate-900/95 via-[#10182b] to-slate-900/95 border border-slate-700/60 shadow-lg rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+        <div class="order-1 bg-gradient-to-r from-slate-900/95 via-[#10182b] to-slate-900/95 border border-slate-700/60 shadow-lg rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center space-x-3">
                 <div class="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
                     <i class="fa-solid fa-wallet"></i>
@@ -377,11 +377,13 @@
                 </button>
                 <button onclick="switchMainTab('chain')" id="main-tab-chain" class="px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition text-slate-400 hover:text-white hover:bg-slate-800/70">
                     <i class="fa-solid fa-table-cells"></i>
-                    <span>Option Chain (31 Strikes)</span>
+                    <span>Option Chain</span>
+                    <span id="tab-badge-pcr" class="px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] font-bold text-cyan-300 mono">PCR: --</span>
                 </button>
                 <button onclick="switchMainTab('journal')" id="main-tab-journal" class="px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition text-slate-400 hover:text-white hover:bg-slate-800/70">
                     <i class="fa-solid fa-book-open"></i>
-                    <span>Orders &amp; Trade Journal</span>
+                    <span>Orders &amp; Journal</span>
+                    <span id="tab-badge-trades" class="px-1.5 py-0.5 rounded bg-slate-800/90 text-[10px] font-bold text-emerald-300 mono">0</span>
                 </button>
             </div>
             <div class="hidden sm:flex items-center space-x-2 px-3 text-[11px] text-slate-400 mono">
@@ -391,7 +393,7 @@
         </div>
 
         <!-- 📊 4. LIVE MARKET PULSE (Spot, Daily EMA, 5m Cascade, PCR/VIX) -->
-        <div data-tab="cockpit" class="order-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div data-tab="cockpit" class="order-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
             
             <!-- NIFTY Spot Card -->
             <div class="bg-[#101726] border border-slate-800/80 rounded-2xl p-5 hover:border-slate-700 transition">
@@ -2429,6 +2431,14 @@
 
             // PCR Gauge with 3-decimal precision & live OI contracts
             document.getElementById('pcr-val').innerText = Number(data.indicators.pcr).toFixed(3);
+            const tabBadgePcr = document.getElementById('tab-badge-pcr');
+            if (tabBadgePcr && data.indicators.pcr !== undefined) {
+                tabBadgePcr.innerText = `PCR: ${Number(data.indicators.pcr).toFixed(3)}`;
+            }
+            const tabBadgeTrades = document.getElementById('tab-badge-trades');
+            if (tabBadgeTrades && data.performance) {
+                tabBadgeTrades.innerText = `${data.performance.total_trades ?? 0}`;
+            }
             if (document.getElementById('pcr-put-oi')) {
                 document.getElementById('pcr-put-oi').innerText = (data.indicators.total_put_oi || '--') + (data.indicators.put_oi_chg ? ` (${data.indicators.put_oi_chg})` : '');
             }
