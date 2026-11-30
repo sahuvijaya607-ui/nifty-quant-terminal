@@ -18,6 +18,7 @@
         }
         .mono {
             font-family: 'JetBrains Mono', monospace;
+            font-variant-numeric: tabular-nums;
         }
         .glow-green {
             box-shadow: 0 0 25px -5px rgba(34, 197, 94, 0.35);
@@ -367,8 +368,30 @@
             </div>
         </div>
 
+        <!-- 🧭 CLEAN 3-TAB COCKPIT NAVIGATION (ZERO ENDLESS SCROLL) -->
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-[#101726]/90 border border-slate-800/90 rounded-2xl p-2 shadow-lg">
+            <div class="flex flex-wrap items-center gap-1.5">
+                <button onclick="switchMainTab('cockpit')" id="main-tab-cockpit" class="px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition bg-blue-600 text-white shadow-lg shadow-blue-600/25">
+                    <i class="fa-solid fa-gauge-high"></i>
+                    <span>Cockpit (Live Trade &amp; Rules)</span>
+                </button>
+                <button onclick="switchMainTab('chain')" id="main-tab-chain" class="px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition text-slate-400 hover:text-white hover:bg-slate-800/70">
+                    <i class="fa-solid fa-table-cells"></i>
+                    <span>Option Chain (31 Strikes)</span>
+                </button>
+                <button onclick="switchMainTab('journal')" id="main-tab-journal" class="px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition text-slate-400 hover:text-white hover:bg-slate-800/70">
+                    <i class="fa-solid fa-book-open"></i>
+                    <span>Orders &amp; Trade Journal</span>
+                </button>
+            </div>
+            <div class="hidden sm:flex items-center space-x-2 px-3 text-[11px] text-slate-400 mono">
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span>1.0s Live Sync &bull; Zero-Clutter View</span>
+            </div>
+        </div>
+
         <!-- 📊 4. LIVE OPTION CHAIN & PCR GAUGE (Top Row) -->
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div data-tab="cockpit" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             
             <!-- NIFTY Spot Card -->
             <div class="bg-[#101726] border border-slate-800/80 rounded-2xl p-5 hover:border-slate-700 transition">
@@ -453,8 +476,9 @@
 
         </div>
 
-        <!-- 📈 UPGRADE 8: TRADINGVIEW LIGHTWEIGHT CANDLESTICK CHART & LIVE TRADE OVERLAYS -->
-        <div class="bg-[#101726] border border-slate-800/80 rounded-2xl p-5 space-y-3">
+        <!-- 📈 UPGRADE 8 + 🎯 STRATEGY MATRIX (SIDE-BY-SIDE 2-COL DESKTOP GRID) -->
+        <div data-tab="cockpit" class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div class="xl:col-span-7 bg-[#101726] border border-slate-800/80 rounded-2xl p-5 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
                 <div class="flex items-center space-x-3">
                     <div class="w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
@@ -493,7 +517,7 @@
         </div>
 
         <!-- 🎯 STRATEGY CONDITIONS MATRIX (LIVE TRUTH ENGINE: TRUE/FALSE INDICATORS) -->
-        <div class="bg-[#101726] border border-slate-800/80 rounded-2xl p-6 space-y-4">
+        <div class="xl:col-span-5 bg-[#101726] border border-slate-800/80 rounded-2xl p-5 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-3">
                 <div class="flex items-center space-x-3">
                     <div class="w-9 h-9 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
@@ -604,9 +628,10 @@
                 <!-- Dynamically Populated by JS -->
             </div>
         </div>
+        </div>
 
         <!-- 📊 4. CLEAN OPTION CHAIN TABLE (5 ITM, ATM, 5 OTM) -->
-        <div class="bg-[#101726] border border-slate-800/80 rounded-2xl p-6 space-y-3">
+        <div data-tab="chain" class="hidden bg-[#101726] border border-slate-800/80 rounded-2xl p-6 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
                 <div class="flex items-center space-x-2">
                     <div class="w-8 h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
@@ -680,8 +705,8 @@
             </div>
         </div>
 
-        <!-- 📊 DEDICATED RENDER ALGO LIVE MTM & TODAY'S NET P&L PANEL (ALWAYS VISIBLE 24/7) -->
-        <div id="dedicated-mtm-panel" class="bg-[#101726] border border-blue-500/40 rounded-2xl p-5 bg-gradient-to-r from-blue-950/20 via-slate-900/60 to-emerald-950/20 shadow-xl space-y-4">
+        <!-- 📊 DEDICATED RENDER ALGO LIVE MTM & TODAY'S NET P&L PANEL (ALWAYS VISIBLE ON COCKPIT) -->
+        <div id="dedicated-mtm-panel" data-tab="cockpit" class="bg-[#101726] border border-blue-500/40 rounded-2xl p-5 bg-gradient-to-r from-blue-950/20 via-slate-900/60 to-emerald-950/20 shadow-xl space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
                 <div class="flex items-center space-x-3">
                     <div class="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-blue-400 text-lg">
@@ -1171,7 +1196,7 @@
         </div>
 
         <!-- 📑 7. KOTAK NEO REAL ORDER BOOK & OPEN ORDERS -->
-        <div id="orderbook-section" class="bg-[#101726] border border-slate-800/80 rounded-2xl p-6 space-y-4">
+        <div id="orderbook-section" data-tab="journal" class="hidden bg-[#101726] border border-slate-800/80 rounded-2xl p-6 space-y-4">
             
             <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
                 <div class="flex items-center space-x-3">
@@ -1232,7 +1257,7 @@
         </div>
 
         <!-- 📋 8. REAL KOTAK DEMAT TRADE JOURNAL & LEDGER -->
-        <div class="bg-[#101726] border border-slate-800/80 rounded-2xl p-6 space-y-4">
+        <div data-tab="journal" class="hidden bg-[#101726] border border-slate-800/80 rounded-2xl p-6 space-y-4">
             
             <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
                 <div>
@@ -2176,10 +2201,25 @@
             const feederDot = document.getElementById('feeder-dot');
 
             if (feederText) {
-                feederText.innerText = data.is_market_open ? 'LIVE MARKET' : 'KOTAK LIVE FEED';
+                if (data.is_market_open) {
+                    feederText.innerText = 'LIVE MARKET';
+                    feederText.className = 'text-xs font-semibold uppercase tracking-wider text-emerald-400';
+                } else if (data.is_pre_market) {
+                    feederText.innerText = data.market_status_text || 'PRE-MARKET WARMUP';
+                    feederText.className = 'text-xs font-semibold uppercase tracking-wider text-amber-400 animate-pulse';
+                } else {
+                    feederText.innerText = 'OFF-MARKET STANDBY';
+                    feederText.className = 'text-xs font-semibold uppercase tracking-wider text-slate-400';
+                }
             }
             if (feederDot) {
-                feederDot.className = data.is_market_open ? 'w-2.5 h-2.5 rounded-full bg-emerald-500 pulse-dot' : 'w-2.5 h-2.5 rounded-full bg-emerald-500';
+                if (data.is_market_open) {
+                    feederDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 pulse-dot';
+                } else if (data.is_pre_market) {
+                    feederDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 pulse-dot';
+                } else {
+                    feederDot.className = 'w-2.5 h-2.5 rounded-full bg-slate-500';
+                }
             }
 
             // Wallet & Charges Bar (100% Dynamic Live Tracking)
@@ -2337,7 +2377,21 @@
             }
 
             // Spot & Indicators
-            document.getElementById('spot-price').innerText = Number(data.spot.ltp).toLocaleString('en-IN', {minimumFractionDigits: 2});
+            const spotEl = document.getElementById('spot-price');
+            const prevSpotVal = spotEl ? spotEl.getAttribute('data-prev-spot') : null;
+            const currentSpotVal = data.spot.ltp;
+            if (spotEl) {
+                spotEl.innerText = Number(currentSpotVal).toLocaleString('en-IN', {minimumFractionDigits: 2});
+                if (prevSpotVal && Number(prevSpotVal) !== Number(currentSpotVal)) {
+                    spotEl.classList.remove('text-emerald-400', 'text-rose-400', 'text-white');
+                    spotEl.classList.add(Number(currentSpotVal) > Number(prevSpotVal) ? 'text-emerald-400' : 'text-rose-400');
+                    setTimeout(() => {
+                        spotEl.classList.remove('text-emerald-400', 'text-rose-400');
+                        spotEl.classList.add('text-white');
+                    }, 400);
+                }
+                spotEl.setAttribute('data-prev-spot', currentSpotVal);
+            }
             const chgEl = document.getElementById('spot-change');
             const sign = data.spot.change >= 0 ? '+' : '';
             chgEl.innerText = `${sign}${data.spot.change} (${sign}${data.spot.pct_change}%)`;
@@ -3874,20 +3928,49 @@
             }).join('');
         }
 
-        // Focus ATM helper
-        function focusAtmStrike() {
-            const atm = document.getElementById('row-strike-atm');
-            if (atm) {
-                atm.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        // Clean 3-Tab Cockpit Switcher
+        function switchMainTab(tabName) {
+            const tabs = ['cockpit', 'chain', 'journal'];
+            if (!tabs.includes(tabName)) tabName = 'cockpit';
+            document.querySelectorAll('[data-tab]').forEach(el => {
+                el.classList.toggle('hidden', el.getAttribute('data-tab') !== tabName);
+            });
+            tabs.forEach(t => {
+                const btn = document.getElementById('main-tab-' + t);
+                if (!btn) return;
+                if (t === tabName) {
+                    btn.className = 'px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition bg-blue-600 text-white shadow-lg shadow-blue-600/25';
+                } else {
+                    btn.className = 'px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-2 transition text-slate-400 hover:text-white hover:bg-slate-800/70';
+                }
+            });
+            try { localStorage.setItem('nq_active_tab', tabName); } catch (e) {}
+            if (tabName === 'cockpit') {
+                setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
             }
         }
 
-        // Live polling loops & Chart Initialization
+        // Focus ATM helper
+        function focusAtmStrike() {
+            switchMainTab('chain');
+            setTimeout(() => {
+                const atm = document.getElementById('row-strike-atm');
+                if (atm) {
+                    atm.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }, 60);
+        }
+
+        // Restore last active tab & start live polling loops
+        try {
+            const savedTab = localStorage.getItem('nq_active_tab');
+            if (savedTab) switchMainTab(savedTab);
+        } catch (e) {}
         setTimeout(initTradingViewChart, 300);
         fetchStatus();
         fetchTrades();
         fetchOrders();
-        setInterval(fetchStatus, 1500); // 1.5s real-time cockpit sync (clean & jitter-free)
+        setInterval(fetchStatus, 1000); // 1.0s high-frequency real-time cockpit sync
         setInterval(fetchTrades, 5000);
         setInterval(fetchOrders, 10000);
         setInterval(loadChartCandles, 30000); // 30s background candle sync
