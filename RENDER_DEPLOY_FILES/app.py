@@ -1125,6 +1125,28 @@ class MasterQuantEngine:
         except Exception as e:
             self.status_message = f"Replay Load Error: {e}"
 
+    def resolve_target_expiry(self, today_str):
+        """Returns earliest weekly expiry strictly greater than today_str (skips 0-DTE on expiry day)."""
+        if getattr(self, "_cached_target_expiry_date", None) == today_str and getattr(self, "_cached_target_expiry", None):
+            return self._cached_target_expiry
+        if not self.client or not hasattr(self.client, "expiries"):
+            return None
+        try:
+            exp_res = self.client.expiries(exchange="nse_fo", underlying="NIFTY")
+            exps = sorted([str(e)[:10] for e in (exp_res.get("expiries", []) if isinstance(exp_res, dict) else []) if e])
+            if exps:
+                self._cached_nearest_expiry = exps[0]
+                future_exps = [e for e in exps if e > today_str]
+                if future_exps:
+                    self._cached_target_expiry = future_exps[0]
+                    self._cached_target_expiry_date = today_str
+                    if future_exps[0] != exps[0]:
+                        logger.info(f"[EXPIRY_ROLLOVER] Today ({today_str}) is Expiry Day! Auto-rolling from {exps[0]} to NEXT expiry {future_exps[0]}.")
+                    return self._cached_target_expiry
+        except Exception as exp_err:
+            logger.warning(f"[EXPIRY_RESOLVE_WARN] Could not resolve expiries via Kotak API: {exp_err}")
+        return None
+
     def poll_kotak_neo(self, force=False):
         """Fetches live market data if market is open, or snapshot on init if forced."""
         now = time.time()
@@ -1178,8 +1200,14 @@ class MasterQuantEngine:
         self.feeder_mode = "LIVE" if (is_mkt_open or is_pre_mkt) else "CLOSED"
 
         try:
-            # Query active weekly option chain directly from Kotak Neo (Matches Kotak mobile app 100%!)
-            chain = self.client.option_chain(exchange="nse_fo", underlying="NIFTY")
+            # Expiry-Day Auto-Rollover (Backtest 1:1 Parity: exp > today_str):
+            # On expiry day (e.g. 2026-12-01), skip 0-DTE and fetch NEXT weekly expiry (2026-12-08)!
+            today_str = now_dt.strftime("%Y-%m-%d")
+            target_exp = self.resolve_target_expiry(today_str)
+            if target_exp:
+                chain = self.client.option_chain(exchange="nse_fo", underlying="NIFTY", expiry=target_exp)
+            else:
+                chain = self.client.option_chain(exchange="nse_fo", underlying="NIFTY")
 
             if not is_kotak_ok(chain) or not isinstance(chain, dict) or (isinstance(chain, dict) and chain.get("code") == 429):
                 err_msg = str(chain.get("message") or chain.get("error") or chain.get("fault") or "Non-OK")
@@ -1206,7 +1234,8 @@ class MasterQuantEngine:
                 self.pulse["mkt_lot"] = int(chain["common_data"].get("mktLot", 65))
                 self.lot_size = self.pulse["mkt_lot"]
                 self.pulse["next_expiry"] = raw_exp
-                self.pulse["is_expiry_rolled"] = False
+                nearest_exp = getattr(self, "_cached_nearest_expiry", raw_exp)
+                self.pulse["is_expiry_rolled"] = bool(nearest_exp and str(raw_exp)[:10] > str(nearest_exp)[:10])
 
             self.pulse["option_chain"] = chain
             self.pulse["chain_updated_at"] = now_dt.strftime("%H:%M:%S IST")

@@ -47,6 +47,9 @@ class MockKotakClient:
     def positions(self):
         return {"stat": "Ok", "data": []}
 
+    def expiries(self, exchange="nse_fo", underlying="NIFTY"):
+        return {"expiries": ["2026-12-01", "2026-12-08", "2026-12-15"]}
+
 
 class WeeklySymbolExecutionTests(unittest.TestCase):
     def _build_engine(self, reject_mkt=False):
@@ -146,6 +149,11 @@ class WeeklySymbolExecutionTests(unittest.TestCase):
         self.assertEqual(eng.client.orders[1]["trading_symbol"], "NIFTY26D0125950PE")
         self.assertEqual(eng.client.orders[1]["order_type"], "L")
         self.assertLessEqual(float(eng.client.orders[1]["price"]), 92.00)
+
+    def test_expiry_day_auto_rolls_to_next_expiry(self):
+        eng = self._build_engine(reject_mkt=False)
+        self.assertEqual(eng.resolve_target_expiry("2026-11-30"), "2026-12-01")
+        self.assertEqual(eng.resolve_target_expiry("2026-12-01"), "2026-12-08")
 
 
 if __name__ == "__main__":
