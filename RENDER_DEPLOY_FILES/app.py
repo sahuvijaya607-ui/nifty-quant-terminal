@@ -369,6 +369,7 @@ class MasterQuantEngine:
                             if col_val >= 1000.0:
                                 self.real_collateral = round(col_val, 2)
                             self.initial_capital = self.real_balance
+                            self.account_free_cash = round(max(0.0, self.real_balance - self.real_margin_used), 2)
                         else:
                             if getattr(self, "real_balance", 0.0) < 1000.0:
                                 self.real_balance = 101244.91
@@ -838,7 +839,7 @@ class MasterQuantEngine:
             if not seeded_5m:
                 try:
                     yf_5m = requests.get(
-                        "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=5d",
+                        "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1mo",
                         headers={"User-Agent": "Mozilla/5.0"},
                         timeout=8,
                     ).json()
@@ -966,18 +967,21 @@ class MasterQuantEngine:
                     self.live_daemon_thread = threading.Thread(target=self._live_engine_loop, daemon=True)
                     self.live_daemon_thread.start()
 
-                # Check if market hours polling stalled (>45s)
-                if is_mkt_open and (now - self.last_api_poll > 45):
+                # Check if market hours polling stalled (>45s, with 120s heal cooldown)
+                if is_mkt_open and (now - self.last_api_poll > 45) and (now - getattr(self, "last_watchdog_heal_time", 0) > 120):
+                    self.last_watchdog_heal_time = now
                     self.self_heal_count += 1
                     self.status_message = f"[WATCHDOG] Stalled poller ({int(now - self.last_api_poll)}s). Soft-healing connection..."
                     self.authenticate()
                     self.poll_kotak_neo(force=True)
 
-                # Pre-Market Proactive Re-authentication Handshake (08:50 - 09:14 IST)
-                # Guarantees a fresh session token before market opens at 09:15 sharp!
+                # Pre-Market Proactive Re-authentication & Fresh Daily/5m EMA Seed (08:50 - 09:14 IST)
+                # Guarantees a fresh session token and updated Daily 20 EMA before market opens at 09:15 sharp!
                 if datetime.strptime("08:50", "%H:%M").time() <= now_dt.time() <= datetime.strptime("09:14", "%H:%M").time() and (now_dt.weekday() < 5):
                     if not getattr(self, "pre_market_reauth_done", False):
-                        logger.info("[WATCHDOG] Performing Pre-Market Proactive Authentication Handshake (08:50 IST)...")
+                        logger.info("[WATCHDOG] Performing Pre-Market Proactive Authentication Handshake & EMA Refresh (08:50 IST)...")
+                        self.emas_seeded_for_today = False
+                        self.last_ema_calc_time = 0
                         self.authenticate()
                         self.poll_kotak_neo(force=True)
                         self.pre_market_reauth_done = True
@@ -1957,6 +1961,7 @@ class MasterQuantEngine:
                         self.state["circuit_breaker_active"] = False
                         self.save_state()
                     self.emas_seeded_for_today = False
+                    self.last_ema_calc_time = 0
 
                 is_mkt_open = (datetime.strptime("09:15", "%H:%M").time() <= now_dt.time() <= datetime.strptime("15:30", "%H:%M").time()) and (now_dt.weekday() < 5)
                 is_pre_mkt = (datetime.strptime("08:50", "%H:%M").time() <= now_dt.time() < datetime.strptime("09:15", "%H:%M").time()) and (now_dt.weekday() < 5)
@@ -2349,7 +2354,7 @@ class MasterQuantEngine:
                     if col_val >= 1000.0:
                         self.real_collateral = round(col_val, 2)
                     self.initial_capital = self.real_balance
-                    self.account_free_cash = self.real_balance
+                    self.account_free_cash = round(max(0.0, self.real_balance - self.real_margin_used), 2)
                     return self.account_free_cash
                 elif net_val > 0:
                     self.account_free_cash = round(net_val, 2)
@@ -3622,7 +3627,11 @@ def get_status():
     # Demat Safety (Rule 6: Free Cash >= ₹50,000 & Demat mein 0 Open Legs)
     has_local_open = bool(engine.state.get("active_position"))
     has_broker_open = bool(getattr(engine, "cached_has_open_positions", False))
-    cash_val = float(getattr(engine, "account_free_cash", 101244.91) or 101244.91)
+    real_free = max(0.0, float(getattr(engine, "real_balance", 0.0) or 0.0) - float(getattr(engine, "real_margin_used", 0.0) or 0.0))
+    cash_val = float(getattr(engine, "account_free_cash", 0.0) or real_free or 101244.91)
+    if real_free >= 1000.0:
+        cash_val = real_free
+        engine.account_free_cash = round(real_free, 2)
     cash_sufficient = bool(cash_val >= 50000.0)
     cond_margin_safety = bool(not has_local_open and not has_broker_open and cash_sufficient)
 
