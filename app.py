@@ -1300,8 +1300,14 @@ class MasterQuantEngine:
             else:
                 self.pulse["pcr_core_atm"] = 1.0
 
-            # Real-time position reconciliation with Kotak Neo broker (On startup when PENDING_RECONCILIATION, or whenever active position is open)
-            if self.execution_mode == "LIVE" and self.authenticated and self.client and (self.state.get("active_position") or getattr(self, "broker_sync_status", "") == "PENDING_RECONCILIATION"):
+            # Real-time position reconciliation with Kotak Neo broker (every 1s when open/pending, or every 10s scan during market hours to auto-adopt any untracked NEOTRADEAPI spread)
+            should_check_positions = bool(
+                self.state.get("active_position")
+                or getattr(self, "broker_sync_status", "") == "PENDING_RECONCILIATION"
+                or (is_mkt_open and (now - getattr(self, "last_pos_adopt_scan", 0) >= 10.0))
+            )
+            if self.execution_mode == "LIVE" and self.authenticated and self.client and should_check_positions:
+                self.last_pos_adopt_scan = now
                 try:
                     real_pos = self.client.positions()
                     # Check if response is OK or is Kotak Neo's standard "Empty / 0 Positions" response (stCode 5203 / "No Data")
