@@ -1929,6 +1929,7 @@ class MasterQuantEngine:
                 and fc is not None
                 and fc.get("is_valid", False)
                 and fc.get("data_lag", 999.0) <= 15.0
+                and 0 < (now_dt - fc["bar_close"]).total_seconds() <= 15.0
             )
 
             if can_evaluate_signal:
