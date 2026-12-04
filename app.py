@@ -1981,6 +1981,22 @@ class MasterQuantEngine:
                     self.total_ticks_archived = getattr(self, "total_ticks_archived", 0) + 1
                     self.pulse["ticks_archived"] = self.total_ticks_archived
 
+            # 15:16 IST EOD Zero-Position Verification Alert (LIVE mode)
+            if (
+                self.execution_mode == "LIVE"
+                and now_dt.weekday() < 5
+                and now_dt.time() >= datetime.strptime("15:16", "%H:%M").time()
+                and not getattr(self, "eod_pos_verified_today", False)
+            ):
+                self.eod_pos_verified_today = True
+                try:
+                    if self.has_open_broker_positions():
+                        send_telegram_alert("🚨 <b>15:16 IST EOD ALERT</b>: Open NIFTY F&O position still detected in Kotak! Check app immediately.")
+                    else:
+                        send_telegram_alert("✅ <b>15:16 IST EOD CHECK</b>: 0 Open NIFTY F&O positions in Kotak. Zero overnight risk!")
+                except Exception as eod_chk_err:
+                    logger.warning(f"[EOD_POS_CHECK] Failed to verify EOD positions: {eod_chk_err}")
+
             # Upgrade 7: Automated EOD Reconcile & Daily Performance Report at 15:35 IST
             if now_dt.time() >= datetime.strptime("15:35", "%H:%M").time() and not getattr(self, "eod_reconciled_today", False):
                 if hasattr(self, "archiver") and self.archiver:
@@ -2038,6 +2054,7 @@ class MasterQuantEngine:
                     self.emas_seeded_for_today = False
                     self.last_ema_calc_time = 0
                     self.eod_reconciled_today = False
+                    self.eod_pos_verified_today = False
 
                 is_mkt_open = (datetime.strptime("09:15", "%H:%M").time() <= now_dt.time() <= datetime.strptime("15:30", "%H:%M").time()) and (now_dt.weekday() < 5)
                 is_pre_mkt = (datetime.strptime("08:50", "%H:%M").time() <= now_dt.time() < datetime.strptime("09:15", "%H:%M").time()) and (now_dt.weekday() < 5)
@@ -2554,6 +2571,13 @@ class MasterQuantEngine:
                 logger.warning(msg)
                 return False, msg
 
+            event_pause_dates = {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()}
+            today_str_gate = get_ist_now().strftime("%Y-%m-%d")
+            if not force and today_str_gate in event_pause_dates:
+                msg = f"[GATE BLOCKED - EVENT_DAY] {today_str_gate} is marked in EVENT_PAUSE_DATES (RBI/Budget/Fed). Auto-entry paused."
+                logger.warning(msg)
+                return False, msg
+
             # Rule 6: Demat Safety (0 Render Open Positions & Free Cash >= Rs 50,000)
             # Under Option 1: User's manual mobile app trades do NOT block Algo. Both trade independently!
             if self.state.get("active_position"):
@@ -2644,6 +2668,15 @@ class MasterQuantEngine:
 
         # Upgrade 4: Dynamic Auto-Compounding Lot Sizing
         active_lots, total_qty = self.get_compounding_lot_sizing()
+
+        # Per-lot realistic RMS margin guard (prevents BUY->SELL RMS:Margin Exceeds on 2+ lots or low cash)
+        if self.execution_mode == "LIVE":
+            req_cash = 75000.0 * active_lots
+            avail_cash = self.get_broker_cash_margin()
+            if avail_cash is not None and avail_cash < req_cash:
+                msg = f"[GATE BLOCKED - MARGIN SCALING] Available Cash Rs {avail_cash:,.2f} < Rs {req_cash:,.2f} required for {active_lots} lot(s)."
+                logger.warning(msg)
+                return False, msg
 
         # Dynamic live market prices from Option Chain
         chain_table = self.get_clean_option_chain_table()
