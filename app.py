@@ -1632,6 +1632,7 @@ class MasterQuantEngine:
                                     if not cur_pos:
                                         cur_pos = {
                                             "trade_id": f"TRD-LIVE-{get_ist_now().strftime('%Y%m%d')}-01",
+                                            "trade_id": f"{entry_tm}_{sell_strk}_{buy_strk}",
                                             "entry_time": entry_tm,
                                             "entry_timestamp_sec": time.time(),
                                             "direction": direction,
@@ -2969,6 +2970,7 @@ class MasterQuantEngine:
         )
 
         new_pos = {
+            "trade_id": f"{entry_time_str}_{sell_strike}_{buy_strike}",
             "direction": direction,
             "expiry": self.pulse["next_expiry"],
             "execution_mode": self.execution_mode,
@@ -3035,7 +3037,7 @@ class MasterQuantEngine:
         if not pos:
             return
         # Idempotency check: Prevent duplicate closing of the same trade_id
-        trade_id = pos.get("trade_id")
+        trade_id = pos.get("trade_id") or f"{pos.get('entry_time')}_{pos.get('sell_strike')}_{pos.get('buy_strike')}"
         if not hasattr(self, "closed_trade_ids"):
             self.closed_trade_ids = set()
         if trade_id and trade_id in self.closed_trade_ids and reason != "PARTIAL_SQUAREOFF":
@@ -3355,6 +3357,10 @@ class MasterQuantEngine:
                 self.state["circuit_breaker_active"] = False
                 self.status_message = f"Trade 1 Closed ({outcome_tag}). Scanning for Trade 2 if valid signal forms before 14:30."
 
+            if not hasattr(self, "closed_trade_ids"):
+                self.closed_trade_ids = set()
+            t_key = pos.get("trade_id") or f"{pos.get('entry_time')}_{pos.get('sell_strike')}_{pos.get('buy_strike')}"
+            self.closed_trade_ids.add(t_key)
             self.state["active_position"] = None
             self.proximity_polling = False
             self.last_trade_exit_time = time.time()
