@@ -17,7 +17,7 @@ engine = app.engine
 # -----------------------------------------------------------------------------
 print("\n[VERIFY 1] Checking Feature 1: Two-Phase Auto-Rollback Mechanism...")
 import inspect
-trig_src = inspect.getsource(engine.trigger_trade)
+trig_src = inspect.getsource(engine.trigger_trade) + "\n" + inspect.getsource(engine._trigger_trade_locked)
 assert "res_buy = self.client.place_order(" in trig_src, "Missing BUY order placement"
 assert "if not is_kotak_ok(res_buy):" in trig_src, "Missing BUY order validation guard"
 assert "res_sell = self.client.place_order(" in trig_src, "Missing SELL order placement"
@@ -51,7 +51,7 @@ print(f"  [PASS] Feature 3: Pre-Trade Margin Check verified (Current: Rs {cash_v
 # FEATURE 4: MANUAL VS ALGO SEPARATION (Laxman Rekha)
 # -----------------------------------------------------------------------------
 print("\n[VERIFY 4] Checking Feature 4: Manual vs Algo Separation (Laxman Rekha)...")
-sq_src = inspect.getsource(engine.square_off_position)
+sq_src = inspect.getsource(engine.square_off_position) + "\n" + inspect.getsource(engine._square_off_position_locked)
 assert 'pos.get("trade_initiator") == "USER_MANUAL"' in sq_src, "Missing USER_MANUAL protection in square_off"
 assert 'reason != "MANUAL_WEB_EXIT"' in sq_src, "Algo auto-exit must be blocked for manual trades"
 

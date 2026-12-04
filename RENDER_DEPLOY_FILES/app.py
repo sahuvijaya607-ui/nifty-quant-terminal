@@ -1301,10 +1301,17 @@ class MasterQuantEngine:
                 self.pulse["pcr_core_atm"] = 1.0
 
             # Real-time position reconciliation with Kotak Neo broker (every 1s when open/pending, or every 10s scan during market hours to auto-adopt any untracked NEOTRADEAPI spread)
+            # Never reconcile mid-entry or mid-squareoff (prevents race condition re-adoption!)
+            locks_busy = bool(
+                (hasattr(self, "trade_lock") and self.trade_lock.locked())
+                or (hasattr(self, "squareoff_lock") and self.squareoff_lock.locked())
+            )
             should_check_positions = bool(
-                self.state.get("active_position")
-                or getattr(self, "broker_sync_status", "") == "PENDING_RECONCILIATION"
-                or (is_mkt_open and (now - getattr(self, "last_pos_adopt_scan", 0) >= 10.0))
+                not locks_busy and (
+                    self.state.get("active_position")
+                    or getattr(self, "broker_sync_status", "") == "PENDING_RECONCILIATION"
+                    or (is_mkt_open and (now - getattr(self, "last_pos_adopt_scan", 0) >= 10.0))
+                )
             )
             if self.execution_mode == "LIVE" and self.authenticated and self.client and should_check_positions:
                 self.last_pos_adopt_scan = now
@@ -1524,6 +1531,17 @@ class MasterQuantEngine:
                                     self.reconciliation_reason = ""
                                     self.save_state()
                                     logger.info("[RECON_RESOLVED] Broker position re-verified! Discrepancy cleared.")
+
+                        # Case B0: Single orphan / naked leg guard (one leg open without its hedge!)
+                        if has_real_pos and (bool(short_leg) != bool(long_leg)):
+                            orphan_p = short_leg or long_leg
+                            orphan_sym = str(orphan_p.get("trdSym", "")).upper()
+                            logger.critical(f"[ORPHAN_LEG_DETECTED] Single unhedged NIFTY leg open in Demat ({orphan_sym})! Blocking new entries & pausing.")
+                            self.reconciliation_blocked = True
+                            self.reconciliation_reason = f"Single unhedged NIFTY leg open ({orphan_sym})"
+                            self.manual_paused = True
+                            self.paused_reason = self.reconciliation_reason
+                            self.save_engine_mode()
 
                         # Case B: If Kotak Neo reports an active NIFTY spread position:
                         # Auto-adopt or continuously synchronize with live broker execution & MTM prices!
@@ -2519,6 +2537,13 @@ class MasterQuantEngine:
                 return False, msg
             if self.state.get("circuit_breaker_active") or self.state.get("today_losses", 0) >= 1:
                 msg = "[GATE BLOCKED - RULE 5] 0-Loss Circuit Breaker active! Trading stopped for the day."
+                logger.warning(msg)
+                return False, msg
+            max_daily_loss = -3500.0 * max(1, int(self.state.get("user_configured_lots") or 1))
+            if float(self.state.get("today_realized_net_pnl", 0.0) or 0.0) <= max_daily_loss:
+                self.state["circuit_breaker_active"] = True
+                self.save_state()
+                msg = f"[GATE BLOCKED - RULE 5] Daily Net Loss Cap ({max_daily_loss:,.0f}) breached! Trading locked for today."
                 logger.warning(msg)
                 return False, msg
 
