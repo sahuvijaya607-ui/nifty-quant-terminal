@@ -2540,7 +2540,7 @@ class MasterQuantEngine:
                 msg = "[GATE BLOCKED - RULE 5] 0-Loss Circuit Breaker active! Trading stopped for the day."
                 logger.warning(msg)
                 return False, msg
-            max_daily_loss = -2800.0 * max(1, int(self.state.get("user_configured_lots") or 1))
+            max_daily_loss = -3200.0 * max(1, int(self.state.get("user_configured_lots") or 1))
             if float(self.state.get("today_realized_net_pnl", 0.0) or 0.0) <= max_daily_loss:
                 self.state["circuit_breaker_active"] = True
                 self.save_state()
@@ -3595,7 +3595,7 @@ class MasterQuantEngine:
             self.square_off_position("TARGET_HIT (+40% DECAY)")
         elif current_spread >= sl_spread:
             self.square_off_position("BREAKEVEN_SL" if pos.get("breakeven_active") else "STOP_LOSS")
-        elif not pos.get("breakeven_active") and (broker_unrealised <= -hard_cap or pos.get("mtm_net_pnl", 0.0) <= -hard_cap):
+        elif not pos.get("breakeven_active") and broker_unrealised <= -hard_cap:
             self.square_off_position(f"HARD_SL_CAP_HIT (-Rs {int(hard_cap)})")
         elif pos.get("breakeven_active") and broker_unrealised < -50.0:
             self.square_off_position("BREAKEVEN_SL (Cost Protection)")

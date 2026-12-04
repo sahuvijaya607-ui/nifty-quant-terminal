@@ -82,6 +82,8 @@ def setup_engine_mock():
     engine.state["active_position"] = None
     engine.state["today_wins"] = 0
     engine.state["today_losses"] = 0
+    engine.state["today_live_entry_attempts"] = 0
+    engine.state["today_realized_net_pnl"] = 0.0
     engine.state["circuit_breaker_active"] = False
     engine.state["last_evaluated_candle_bar"] = None
     engine.last_evaluated_bar = None
