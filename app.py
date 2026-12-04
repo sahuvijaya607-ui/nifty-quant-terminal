@@ -2026,6 +2026,7 @@ class MasterQuantEngine:
                         self.state["today_realized_gross_pnl"] = 0.0
                         self.state["today_total_charges"] = 0.0
                         self.state["today_realized_net_pnl"] = 0.0
+                        self.state["today_live_entry_attempts"] = 0
                         self.state["circuit_breaker_active"] = False
                         self.save_state()
                     self.emas_seeded_for_today = False
@@ -2722,6 +2723,17 @@ class MasterQuantEngine:
         # Real execution via Kotak Neo API if in LIVE mode
         order_status = "KOTAK_API_PENDING"
         if self.execution_mode == "LIVE" and self.authenticated and self.client:
+            # HARD ANTI-RUNAWAY CAP: Never allow > 2 live entry attempts in a single day,
+            # even if prior attempts failed, unwound, or hit broker rejections.
+            with self.state_lock:
+                live_attempts = int(self.state.get("today_live_entry_attempts", 0))
+                if live_attempts >= 2:
+                    self.manual_paused = True
+                    self.paused_reason = f"ANTI-RUNAWAY LOCK: Max 2 live entry attempts reached today ({live_attempts}/2)."
+                    self.save_engine_mode()
+                    return False, self.paused_reason
+                self.state["today_live_entry_attempts"] = live_attempts + 1
+                self.save_state()
             try:
                 # 1. Place BUY OTM Wing First (Margin Benefit): Try MKT first, fallback to wide Marketable Limit
                 exec_buy_fmt = f"{round_to_tick(exec_buy):.2f}"
@@ -2901,14 +2913,17 @@ class MasterQuantEngine:
                             logger.error(f"[RMS_SAFEGUARD] Unwind attempt {attempt+1} failed: {unwind_err}")
                             time.sleep(0.15)
 
+                    self.manual_paused = True
                     if not unwind_success:
                         logger.critical(f"[RMS_CRITICAL] Market unwind failed after 3 attempts! Auto-pausing engine immediately.")
-                        self.manual_paused = True
                         self.paused_reason = f"CRITICAL: Unwind failed after SELL rejection ({rej_rsn})"
                         self.reconciliation_blocked = True
                         self.reconciliation_reason = self.paused_reason
-                        self.save_engine_mode()
-                    raise ValueError(f"SELL leg rejected ({rej_rsn}). Auto-unwound orphan BUY wing to keep Demat 100% safe!")
+                    else:
+                        logger.warning(f"[RMS_SAFEGUARD] BUY unwound cleanly after SELL rejection ({rej_rsn}). Auto-pausing engine to prevent retry loop.")
+                        self.paused_reason = f"AUTO-PAUSED: SELL leg rejected ({rej_rsn}); BUY wing unwound. Check margin before resuming."
+                    self.save_engine_mode()
+                    raise ValueError(f"SELL leg rejected ({rej_rsn}). Auto-unwound orphan BUY wing & paused engine!")
 
                 # Fix 5: Extract actual average traded fill prices from order report
                 actual_buy_price = exec_buy
