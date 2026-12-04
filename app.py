@@ -4179,6 +4179,32 @@ def get_status():
             {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()} | {str(d).strip() for d in (engine.state.get("event_pause_dates") or []) if str(d).strip()},
             get_ist_now().strftime("%Y-%m-%d"),
         ),
+        "upcoming_news": (lambda _guarded, _today_dt, _exp: sorted(
+            [
+                {
+                    **ev,
+                    "days_left": (datetime.strptime(ev["date"], "%Y-%m-%d").date() - _today_dt).days,
+                    "is_guarded": ev["date"] in _guarded,
+                }
+                for ev in (
+                    [
+                        {"date": "2026-12-04", "time_ist": "10:00 IST", "title": "RBI MPC Policy Decision", "region": "INDIA", "impact": "HIGH", "note": "Repo rate +50 bps (6.00%) — high volatility"},
+                        {"date": "2026-12-09", "time_ist": "00:30 IST (Dec 10)", "title": "US FOMC Rate Decision", "region": "US", "impact": "HIGH", "note": "Fed rate decision & dot plot (affects next India open)"},
+                        {"date": "2026-12-10", "time_ist": "19:00 IST", "title": "US CPI Inflation (Nov 2026)", "region": "US", "impact": "HIGH", "note": "BLS inflation print — overnight gap risk"},
+                        {"date": "2026-12-14", "time_ist": "17:30 IST", "title": "India CPI Inflation (Nov 2026)", "region": "INDIA", "impact": "MEDIUM", "note": "MoSPI retail inflation release"},
+                        {"date": "2027-01-13", "time_ist": "19:00 IST", "title": "US CPI Inflation (Dec 2026)", "region": "US", "impact": "HIGH", "note": "BLS inflation print — global cues"},
+                        {"date": "2027-02-01", "time_ist": "11:00 IST", "title": "India Union Budget 2027-28", "region": "INDIA", "impact": "EXTREME", "note": "Extreme intraday IV & gamma spikes — pause recommended"},
+                    ]
+                    + ([{"date": str(_exp)[:10], "time_ist": "09:15-15:30 IST", "title": "NIFTY Weekly Expiry", "region": "EXPIRY", "impact": "EXPIRY", "note": "Weekly expiry gamma acceleration"}] if _exp else [])
+                )
+                if ev["date"] >= _today_dt.strftime("%Y-%m-%d")
+            ],
+            key=lambda x: x["date"],
+        ))(
+            {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()} | {str(d).strip() for d in (engine.state.get("event_pause_dates") or []) if str(d).strip()},
+            get_ist_now().date(),
+            engine.pulse.get("next_expiry"),
+        ),
     })
 
 

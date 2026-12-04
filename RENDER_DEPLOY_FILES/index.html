@@ -707,6 +707,25 @@
             </div>
         </div>
 
+        <!-- 📰 UPCOMING HIGH-IMPACT NEWS & EVENT RADAR -->
+        <div id="upcoming-news-panel" data-tab="cockpit" class="order-5 bg-[#101726]/95 border border-amber-500/30 rounded-2xl p-5 shadow-xl space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div class="flex items-center space-x-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400">
+                        <i class="fa-solid fa-calendar-exclamation"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-extrabold text-white tracking-wide uppercase">UPCOMING HIGH-IMPACT NEWS &amp; EVENT RADAR</h3>
+                        <p class="text-[11px] text-slate-400">RBI MPC, US FOMC, CPI &amp; Expiry Dates &bull; 1-Click Event-Day Auto-Guard</p>
+                    </div>
+                </div>
+                <span class="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-bold uppercase tracking-wider">VOLATILITY SHIELD</span>
+            </div>
+            <div id="upcoming-news-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                <div class="text-slate-400 text-xs">Loading upcoming market events...</div>
+            </div>
+        </div>
+
         <!-- 📊 DEDICATED RENDER ALGO LIVE MTM & TODAY'S NET P&L PANEL -->
         <div id="dedicated-mtm-panel" data-tab="cockpit" class="order-5 bg-[#0f172a]/95 border border-blue-500/40 rounded-2xl p-5 bg-gradient-to-r from-blue-950/25 via-slate-900/80 to-emerald-950/25 shadow-xl space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
@@ -2178,6 +2197,56 @@
             }
         }
 
+        async function toggleEventDateGuard(dateStr, isGuarded) {
+            try {
+                await fetch('/api/event_guard', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: isGuarded ? 'remove' : 'add', date: dateStr })
+                });
+                fetchStatus();
+            } catch (err) {
+                console.error("Event date guard error:", err);
+            }
+        }
+
+        function renderUpcomingNews(events) {
+            const grid = document.getElementById('upcoming-news-grid');
+            if (!grid) return;
+            if (!events || events.length === 0) {
+                grid.innerHTML = '<div class="text-slate-400 text-xs col-span-full">No upcoming high-impact events scheduled.</div>';
+                return;
+            }
+            grid.innerHTML = events.map(ev => {
+                const daysBadge = ev.days_left === 0
+                    ? '<span class="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 border border-rose-500/40 font-black text-[10px]">TODAY</span>'
+                    : `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-bold text-[10px]">In ${ev.days_left}d</span>`;
+                const impactColor = ev.impact === 'EXTREME' ? 'text-rose-400 border-rose-500/40 bg-rose-500/15'
+                    : (ev.impact === 'HIGH' ? 'text-amber-300 border-amber-500/40 bg-amber-500/15' : 'text-blue-300 border-blue-500/40 bg-blue-500/15');
+                const guardBtn = ev.is_guarded
+                    ? `<button onclick="toggleEventDateGuard('${ev.date}', true)" class="px-2 py-1 rounded-lg bg-rose-600/30 hover:bg-rose-600/50 text-rose-200 border border-rose-500/60 text-[10px] font-black transition">GUARD LOCKED ✓</button>`
+                    : `<button onclick="toggleEventDateGuard('${ev.date}', false)" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-600 text-[10px] font-bold transition">Lock Guard</button>`;
+                return `
+                    <div class="p-3 rounded-xl bg-slate-900/80 border ${ev.days_left === 0 ? 'border-amber-500/60' : 'border-slate-800'} flex flex-col justify-between gap-2">
+                        <div class="flex items-start justify-between gap-2">
+                            <div>
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                    <span class="px-1.5 py-0.5 rounded border text-[9px] font-black ${impactColor}">${ev.region} &bull; ${ev.impact}</span>
+                                    ${daysBadge}
+                                </div>
+                                <div class="font-bold text-white mt-1.5">${ev.title}</div>
+                            </div>
+                        </div>
+                        <div class="text-[11px] text-slate-400">${ev.note}</div>
+                        <div class="flex items-center justify-between pt-1.5 border-t border-slate-800/80">
+                            <span class="mono text-[11px] text-amber-300 font-semibold">${ev.date} &bull; ${ev.time_ist}</span>
+                            ${guardBtn}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
         function renderUI(data) {
             // Check connection status & trigger warning siren/countdown if disconnected
             checkConnectionStatus(data);
@@ -2202,6 +2271,7 @@
                     evText.innerText = "Event Guard: OFF";
                 }
             }
+            renderUpcomingNews(data.upcoming_news);
             ['algo-pause-resume-btn', 'algo-pause-resume-btn-nav'].forEach(btnId => {
                 const pauseBtn = document.getElementById(btnId);
                 if (!pauseBtn) return;
