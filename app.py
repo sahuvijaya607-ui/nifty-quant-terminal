@@ -536,7 +536,7 @@ class MasterQuantEngine:
     def load_engine_mode(self):
         """Loads persistent execution mode, manual pause latch, and cooldown timestamps with Render Free Plan safety."""
         try:
-            auto_arm_live = os.getenv("AUTO_ARM_LIVE", "true").lower() in ("true", "1", "yes")
+            auto_arm_live = os.getenv("AUTO_ARM_LIVE", "false").lower() in ("true", "1", "yes")
             if ENGINE_MODE_FILE.exists():
                 with open(ENGINE_MODE_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -1572,6 +1572,15 @@ class MasterQuantEngine:
                                     buy_amt = float(long_leg.get("buyAmt", 0.0) or 0.0)
                                     cum_buy_q = int(float(long_leg.get("flBuyQty", 65) or 65))
                                     buy_qty = abs(cum_buy_q - int(float(long_leg.get("flSellQty", 0) or 0))) or int(self.lot_size or 65)
+                                    max_allowed_qty = max(1, int(self.state.get("user_configured_lots") or 1)) * int(self.pulse.get("mkt_lot", 65))
+                                    if (sell_qty != buy_qty) or (sell_qty > max_allowed_qty):
+                                        logger.critical(f"[RECON_ASYMMETRY_STOP] Unsafe leg qty detected (Sell={sell_qty}, Buy={buy_qty}, Max={max_allowed_qty}). Auto-pausing engine!")
+                                        self.reconciliation_blocked = True
+                                        self.reconciliation_reason = f"Asymmetric/Excess Qty (Sell {sell_qty} vs Buy {buy_qty})"
+                                        self.manual_paused = True
+                                        self.paused_reason = self.reconciliation_reason
+                                        self.save_engine_mode()
+                                        raise ValueError(self.reconciliation_reason)
 
                                     # Extract live LTPs from Kotak Neo position data
                                     s_ltp = float(short_leg.get("ltp") or short_leg.get("lp") or short_leg.get("lastPrice") or 0.0)
@@ -2868,7 +2877,12 @@ class MasterQuantEngine:
                             time.sleep(0.15)
 
                     if not unwind_success:
-                        logger.critical(f"[RMS_CRITICAL] Market unwind failed after 3 attempts! Alerting user immediately.")
+                        logger.critical(f"[RMS_CRITICAL] Market unwind failed after 3 attempts! Auto-pausing engine immediately.")
+                        self.manual_paused = True
+                        self.paused_reason = f"CRITICAL: Unwind failed after SELL rejection ({rej_rsn})"
+                        self.reconciliation_blocked = True
+                        self.reconciliation_reason = self.paused_reason
+                        self.save_engine_mode()
                     raise ValueError(f"SELL leg rejected ({rej_rsn}). Auto-unwound orphan BUY wing to keep Demat 100% safe!")
 
                 # Fix 5: Extract actual average traded fill prices from order report
@@ -3350,7 +3364,7 @@ class MasterQuantEngine:
         self.status_message = f"Closed ({reason}): Net PnL Rs {net_pnl:+,.2f} ({pos_lots} Lots, Charges: Rs {charges['total_charges']})"
         return True, f"Closed with Net PnL Rs {net_pnl:+,.2f}"
 
-    def update_position_dynamics(self):
+    def update_position_dynamics(self, allow_exit=True):
         pos = self.state.get("active_position")
         if not pos:
             self.proximity_polling = False
@@ -3521,7 +3535,9 @@ class MasterQuantEngine:
         if pos.get("trade_initiator") == "USER_MANUAL":
             return
 
-        # Exit conditions (Only for AUTO_ALGO trades)
+        # Exit conditions (Only for AUTO_ALGO trades, and NEVER from read-only HTTP /api/status)
+        if not allow_exit:
+            return
         target_spread = pos.get("target_spread") or pos.get("target_credit") or round(entry_credit * 0.60, 2)
         sl_spread = pos.get("sl_spread") or pos.get("stop_loss") or round(entry_credit * 1.60, 2)
         if current_spread <= target_spread:
@@ -3632,7 +3648,7 @@ def index():
 @app.route("/api/status")
 def get_status():
     try:
-        engine.update_position_dynamics()
+        engine.update_position_dynamics(allow_exit=False)
     except Exception as e:
         logger.warning(f"Engine dynamics error: {e}")
 
