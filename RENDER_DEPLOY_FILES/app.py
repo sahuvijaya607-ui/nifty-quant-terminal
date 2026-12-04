@@ -2572,9 +2572,10 @@ class MasterQuantEngine:
                 return False, msg
 
             event_pause_dates = {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()}
+            event_pause_dates.update(str(d).strip() for d in (self.state.get("event_pause_dates") or []) if str(d).strip())
             today_str_gate = get_ist_now().strftime("%Y-%m-%d")
             if not force and today_str_gate in event_pause_dates:
-                msg = f"[GATE BLOCKED - EVENT_DAY] {today_str_gate} is marked in EVENT_PAUSE_DATES (RBI/Budget/Fed). Auto-entry paused."
+                msg = f"[GATE BLOCKED - EVENT_DAY] {today_str_gate} is marked as High-Impact Event Day (RBI/Budget/Fed). Auto-entry paused."
                 logger.warning(msg)
                 return False, msg
 
@@ -4174,6 +4175,10 @@ def get_status():
         "reconciliation_alert": getattr(engine, "reconciliation_alert", False),
         "reconciliation_reason": getattr(engine, "reconciliation_reason", ""),
         "reconciliation_blocked": getattr(engine, "reconciliation_blocked", False),
+        "event_guard": (lambda _dates, _today: {"is_event_day": _today in _dates, "today": _today, "dates": sorted(_dates)})(
+            {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()} | {str(d).strip() for d in (engine.state.get("event_pause_dates") or []) if str(d).strip()},
+            get_ist_now().strftime("%Y-%m-%d"),
+        ),
     })
 
 
@@ -4214,6 +4219,35 @@ def api_resume_algo():
     engine.status_message = "ALGO ACTIVE: Safety pause cleared. Ready for signals."
     engine.save_engine_mode()
     return jsonify({"success": True, "manual_paused": False, "message": "Algo successfully resumed."})
+
+
+@app.route("/api/event_guard", methods=["POST"])
+def api_event_guard():
+    data = request.get_json() or {}
+    action = str(data.get("action", "toggle_today")).strip().lower()
+    today_str = get_ist_now().strftime("%Y-%m-%d")
+    target_date = str(data.get("date") or today_str).strip()
+    with engine.state_lock:
+        dates = [str(d).strip() for d in (engine.state.get("event_pause_dates") or []) if str(d).strip()]
+        if action == "toggle_today":
+            if today_str in dates:
+                dates = [d for d in dates if d != today_str]
+                is_on = False
+            else:
+                dates.append(today_str)
+                is_on = True
+        elif action == "add":
+            if target_date and target_date not in dates:
+                dates.append(target_date)
+            is_on = today_str in dates
+        elif action == "remove":
+            dates = [d for d in dates if d != target_date]
+            is_on = today_str in dates
+        else:
+            is_on = today_str in dates
+        engine.state["event_pause_dates"] = sorted(set(dates))
+        engine.save_state()
+    return jsonify({"success": True, "is_event_day": is_on, "today": today_str, "dates": engine.state["event_pause_dates"]})
 
 
 @app.route("/api/replay/control", methods=["POST"])

@@ -188,6 +188,12 @@
                     <span id="algo-pause-text-nav">Pause Algo</span>
                 </button>
 
+                <!-- 🛡️ EVENT-DAY AUTO-GUARD TOGGLE (Blocks Auto-Entry on RBI/Budget/Fed Days) -->
+                <button id="event-guard-btn-nav" onclick="toggleEventDayGuard()" title="Toggle High-Impact Event Day Guard (blocks auto-entries today)" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 active:scale-95 shadow">
+                    <i id="event-guard-icon-nav" class="fa-solid fa-shield-halved text-xs"></i>
+                    <span id="event-guard-text-nav">Event Guard: OFF</span>
+                </button>
+
                 <!-- 📑 Scroll to Orderbook Quick Jump Link -->
                 <a href="#orderbook-section" class="px-3 py-1.5 bg-blue-950/60 hover:bg-blue-900/80 text-blue-300 border border-blue-500/40 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 shadow">
                     <i class="fa-solid fa-list-check text-xs"></i>
@@ -2165,6 +2171,19 @@
             }
         }
 
+        async function toggleEventDayGuard() {
+            try {
+                await fetch('/api/event_guard', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'toggle_today' })
+                });
+                fetchStatus();
+            } catch (err) {
+                console.error("Event Guard toggle error:", err);
+            }
+        }
+
         function renderUI(data) {
             // Check connection status & trigger warning siren/countdown if disconnected
             checkConnectionStatus(data);
@@ -2177,6 +2196,18 @@
 
             // Update Pause/Resume button state & Cooldown countdown
             window.lastAlgoPaused = data.manual_paused;
+            const evBtn = document.getElementById('event-guard-btn-nav');
+            const evText = document.getElementById('event-guard-text-nav');
+            if (evBtn && evText) {
+                const isEv = Boolean(data.event_guard && data.event_guard.is_event_day);
+                if (isEv) {
+                    evBtn.className = "px-3 py-1.5 bg-rose-600/25 hover:bg-rose-600/40 text-rose-300 border border-rose-500/60 text-xs font-black rounded-xl transition flex items-center space-x-1.5 active:scale-95 shadow";
+                    evText.innerText = "EVENT DAY: LOCKED";
+                } else {
+                    evBtn.className = "px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-bold rounded-xl transition flex items-center space-x-1.5 active:scale-95 shadow";
+                    evText.innerText = "Event Guard: OFF";
+                }
+            }
             ['algo-pause-resume-btn', 'algo-pause-resume-btn-nav'].forEach(btnId => {
                 const pauseBtn = document.getElementById(btnId);
                 if (!pauseBtn) return;
