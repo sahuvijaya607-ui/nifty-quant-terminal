@@ -1651,24 +1651,21 @@ class MasterQuantEngine:
                                     cur_pos["max_risk_inr"] = 0.0 if cur_pos.get("breakeven_active") else round(min((net_credit * 0.60) * sell_qty, 2800.0 * cur_pos.get("lot_count", 1)), 2)
                                     cur_pos["trail_trigger_spread"] = round(net_credit * 0.75, 2)
                                     cur_pos["trail_trigger_inr"] = round((net_credit * 0.25) * sell_qty, 2)
-                                    if s_ltp > 0:
+                                    # Note: Do NOT overwrite live 1s option_chain LTPs/MTM with stale positions() snapshots.
+                                    # Only seed initial LTP/PnL if not yet populated; update_position_dynamics() refreshes live every 1s!
+                                    if s_ltp > 0 and not cur_pos.get("current_sell_ltp"):
                                         cur_pos["current_sell_ltp"] = round(s_ltp, 2)
-                                    if b_ltp > 0:
+                                    if b_ltp > 0 and not cur_pos.get("current_buy_ltp"):
                                         cur_pos["current_buy_ltp"] = round(b_ltp, 2)
-
-                                    # Leg P&L & Broker Unrealised PnL (exact match with Kotak Neo app)
-                                    if s_ur != 0.0:
-                                        cur_pos["sell_leg_pnl"] = round(s_ur, 2)
-                                    elif cur_pos.get("current_sell_ltp", 0.0) > 0:
-                                        cur_pos["sell_leg_pnl"] = round((sell_prc - cur_pos["current_sell_ltp"]) * sell_qty, 2)
-
-                                    if b_ur != 0.0:
-                                        cur_pos["buy_leg_pnl"] = round(b_ur, 2)
-                                    elif cur_pos.get("current_buy_ltp", 0.0) > 0:
-                                        cur_pos["buy_leg_pnl"] = round((cur_pos["current_buy_ltp"] - buy_prc) * buy_qty, 2)
-
+                                    if not cur_pos.get("sell_leg_pnl"):
+                                        cur_pos["sell_leg_pnl"] = round(s_ur, 2) if s_ur != 0.0 else round((sell_prc - cur_pos.get("current_sell_ltp", sell_prc)) * sell_qty, 2)
+                                    if not cur_pos.get("buy_leg_pnl"):
+                                        cur_pos["buy_leg_pnl"] = round(b_ur, 2) if b_ur != 0.0 else round((cur_pos.get("current_buy_ltp", buy_prc) - buy_prc) * buy_qty, 2)
                                     broker_pnl = round(cur_pos.get("sell_leg_pnl", 0.0) + cur_pos.get("buy_leg_pnl", 0.0), 2)
-                                    cur_pos["broker_unrealised_pnl"] = broker_pnl
+                                    if not cur_pos.get("broker_unrealised_pnl"):
+                                        cur_pos["broker_unrealised_pnl"] = broker_pnl
+                                    else:
+                                        broker_pnl = float(cur_pos["broker_unrealised_pnl"])
                                     cur_pos["mtm_gross_pnl"] = broker_pnl
                                     if cur_pos.get("current_sell_ltp", 0.0) > 0 and cur_pos.get("current_buy_ltp", 0.0) > 0:
                                         cur_pos["current_spread"] = round(cur_pos["current_sell_ltp"] - cur_pos["current_buy_ltp"], 2)
@@ -3332,7 +3329,8 @@ class MasterQuantEngine:
         pos["holding_time_str"] = str(timedelta(seconds=holding_sec))
         pos["spot_move"] = round(spot - entry_spot, 2)
 
-        # Dynamic real market option spread: Check live Kotak Neo broker positions first, then fallback to option chain table
+        # Dynamic real market option spread: Prioritize LIVE 1-second Option Chain LTPs FIRST!
+        # Kotak positions() urMtM/ltp are often cached/stale; live option_chain ticks every 1.0s!
         short_leg = getattr(self, "latest_broker_short_leg", None)
         long_leg = getattr(self, "latest_broker_long_leg", None)
         broker_sell_ltp = float(short_leg.get("ltp") or short_leg.get("lp") or short_leg.get("lastPrice") or 0.0) if short_leg else 0.0
@@ -3340,24 +3338,28 @@ class MasterQuantEngine:
         broker_sell_ur = float(short_leg.get("urMtM", 0.0) or 0.0) if short_leg else 0.0
         broker_buy_ur = float(long_leg.get("urMtM", 0.0) or 0.0) if long_leg else 0.0
 
-        if broker_sell_ltp > 0:
-            pos["current_sell_ltp"] = round(broker_sell_ltp, 2)
-        if broker_buy_ltp > 0:
-            pos["current_buy_ltp"] = round(broker_buy_ltp, 2)
-
         chain_table = self.get_clean_option_chain_table()
         strike_map = {r["strike"]: r for r in chain_table}
         sell_row = strike_map.get(pos["sell_strike"], {})
         buy_row = strike_map.get(pos["buy_strike"], {})
 
         opt_col = "put_ltp" if pos["sell_type"] == "PE" else "call_ltp"
-        real_sell_ltp = float(sell_row.get(opt_col, 0.0))
-        real_buy_ltp = float(buy_row.get(opt_col, 0.0))
+        real_sell_ltp = float(sell_row.get(opt_col, 0.0) or 0.0)
+        real_buy_ltp = float(buy_row.get(opt_col, 0.0) or 0.0)
 
-        if not pos.get("current_sell_ltp") or pos.get("current_sell_ltp") <= 0:
-            pos["current_sell_ltp"] = real_sell_ltp if real_sell_ltp > 0 else pos["sell_price"]
-        if not pos.get("current_buy_ltp") or pos.get("current_buy_ltp") <= 0:
-            pos["current_buy_ltp"] = real_buy_ltp if real_buy_ltp > 0 else pos["buy_price"]
+        if real_sell_ltp > 0:
+            pos["current_sell_ltp"] = round(real_sell_ltp, 2)
+        elif broker_sell_ltp > 0:
+            pos["current_sell_ltp"] = round(broker_sell_ltp, 2)
+        elif not pos.get("current_sell_ltp") or pos.get("current_sell_ltp") <= 0:
+            pos["current_sell_ltp"] = pos["sell_price"]
+
+        if real_buy_ltp > 0:
+            pos["current_buy_ltp"] = round(real_buy_ltp, 2)
+        elif broker_buy_ltp > 0:
+            pos["current_buy_ltp"] = round(broker_buy_ltp, 2)
+        elif not pos.get("current_buy_ltp") or pos.get("current_buy_ltp") <= 0:
+            pos["current_buy_ltp"] = pos["buy_price"]
 
         if pos.get("current_sell_ltp", 0.0) > 0 and pos.get("current_buy_ltp", 0.0) > 0:
             current_spread = round(pos["current_sell_ltp"] - pos["current_buy_ltp"], 2)
@@ -3368,13 +3370,17 @@ class MasterQuantEngine:
 
         pos["current_spread"] = round(current_spread, 2)
 
-        # Leg level PnL & Broker Unrealised PnL
-        if broker_sell_ur != 0.0:
+        # Leg level PnL & Live Unrealised PnL (calculated from live 1s Option Chain LTPs whenever available)
+        if real_sell_ltp > 0:
+            pos["sell_leg_pnl"] = round((pos["sell_price"] - pos["current_sell_ltp"]) * pos_qty, 2)
+        elif broker_sell_ur != 0.0:
             pos["sell_leg_pnl"] = round(broker_sell_ur, 2)
         else:
             pos["sell_leg_pnl"] = round((pos["sell_price"] - pos["current_sell_ltp"]) * pos_qty, 2)
 
-        if broker_buy_ur != 0.0:
+        if real_buy_ltp > 0:
+            pos["buy_leg_pnl"] = round((pos["current_buy_ltp"] - pos["buy_price"]) * pos_qty, 2)
+        elif broker_buy_ur != 0.0:
             pos["buy_leg_pnl"] = round(broker_buy_ur, 2)
         else:
             pos["buy_leg_pnl"] = round((pos["current_buy_ltp"] - pos["buy_price"]) * pos_qty, 2)
