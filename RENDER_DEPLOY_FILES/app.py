@@ -1567,9 +1567,11 @@ class MasterQuantEngine:
                                     sell_type = str(short_leg.get("optTp", "PE")).upper()
                                     buy_type = str(long_leg.get("optTp", "PE")).upper()
                                     sell_amt = float(short_leg.get("sellAmt", 0.0) or 0.0)
-                                    sell_qty = int(float(short_leg.get("flSellQty", 65) or 65))
+                                    cum_sell_q = int(float(short_leg.get("flSellQty", 65) or 65))
+                                    sell_qty = abs(int(float(short_leg.get("flBuyQty", 0) or 0)) - cum_sell_q) or int(self.lot_size or 65)
                                     buy_amt = float(long_leg.get("buyAmt", 0.0) or 0.0)
-                                    buy_qty = int(float(long_leg.get("flBuyQty", 65) or 65))
+                                    cum_buy_q = int(float(long_leg.get("flBuyQty", 65) or 65))
+                                    buy_qty = abs(cum_buy_q - int(float(long_leg.get("flSellQty", 0) or 0))) or int(self.lot_size or 65)
 
                                     # Extract live LTPs from Kotak Neo position data
                                     s_ltp = float(short_leg.get("ltp") or short_leg.get("lp") or short_leg.get("lastPrice") or 0.0)
@@ -1577,20 +1579,20 @@ class MasterQuantEngine:
                                     s_ur = float(short_leg.get("urMtM", 0.0) or 0.0)
                                     b_ur = float(long_leg.get("urMtM", 0.0) or 0.0)
 
-                                    # Dynamic price resolution: NO hardcoded fallbacks!
-                                    if sell_amt > 0 and sell_qty > 0:
-                                        sell_prc = round(sell_amt / sell_qty, 2)
-                                    elif cur_pos and float(cur_pos.get("sell_price", 0.0) or 0.0) > 0:
+                                    # Dynamic price resolution: Prefer existing entry fill price or net avg, NEVER divide cumulative amt by net qty!
+                                    if cur_pos and float(cur_pos.get("sell_price", 0.0) or 0.0) > 0:
                                         sell_prc = float(cur_pos["sell_price"])
+                                    elif sell_amt > 0 and cum_sell_q > 0:
+                                        sell_prc = round(sell_amt / cum_sell_q, 2)
                                     elif short_leg.get("flPr") and float(short_leg.get("flPr") or 0.0) > 0:
                                         sell_prc = round(float(short_leg["flPr"]), 2)
                                     else:
                                         sell_prc = s_ltp if s_ltp > 0 else 0.0
 
-                                    if buy_amt > 0 and buy_qty > 0:
-                                        buy_prc = round(buy_amt / buy_qty, 2)
-                                    elif cur_pos and float(cur_pos.get("buy_price", 0.0) or 0.0) > 0:
+                                    if cur_pos and float(cur_pos.get("buy_price", 0.0) or 0.0) > 0:
                                         buy_prc = float(cur_pos["buy_price"])
+                                    elif buy_amt > 0 and cum_buy_q > 0:
+                                        buy_prc = round(buy_amt / cum_buy_q, 2)
                                     elif long_leg.get("flPr") and float(long_leg.get("flPr") or 0.0) > 0:
                                         buy_prc = round(float(long_leg["flPr"]), 2)
                                     else:
@@ -2411,6 +2413,19 @@ class MasterQuantEngine:
 
         USER STRICT COMMAND: IRONCLAD 6-RULE GATE (No trade unless ALL 6 Rules are TRUE)
         """
+        if not hasattr(self, "trade_lock"):
+            self.trade_lock = threading.Lock()
+        if not self.trade_lock.acquire(blocking=False):
+            return False, "[CONCURRENCY_GUARD] Another trade execution is already in progress."
+        try:
+            return self._trigger_trade_locked(force=force, simulated_time=simulated_time)
+        finally:
+            try:
+                self.trade_lock.release()
+            except Exception:
+                pass
+
+    def _trigger_trade_locked(self, force=False, simulated_time=None):
         # -------------------------------------------------------------------------
         # USER COMMAND: IRONCLAD 6-RULE VERIFICATION GATE
         # -------------------------------------------------------------------------
@@ -2772,8 +2787,7 @@ class MasterQuantEngine:
                         transaction_type="S",
                     )
                 
-                # Critical Two-Phase Verification: Verify Leg 2 in order report to detect RMS margin rejection!
-                time.sleep(0.3)
+                # Critical Two-Phase Verification: Poll order report up to 3.0s to detect RMS margin rejection!
                 sell_ok = is_kotak_ok(res_sell)
                 sell_ord_no = res_sell.get("nOrdNo") if isinstance(res_sell, dict) else None
                 if sell_ord_no:
@@ -2784,18 +2798,34 @@ class MasterQuantEngine:
                     rej_rsn = res_sell.get("errMsg") or "Gateway rejected SELL leg"
                     sell_ok = False
                 else:
-                    try:
-                        orders_rep = self.client.order_report()
-                        if isinstance(orders_rep, dict) and orders_rep.get("data"):
-                            for o in orders_rep.get("data", []):
-                                if str(o.get("nOrdNo")) == str(sell_ord_no):
-                                    st = str(o.get("ordSt", "")).lower()
-                                    if st in ["rejected", "cancelled"]:
-                                        sell_ok = False
-                                        rej_rsn = o.get("rejRsn") or "RMS Margin / Limit Exceeded"
-                                        break
-                    except Exception as rep_err:
-                        logger.warning(f"Order report check warning: {rep_err}")
+                    sell_filled = False
+                    for _ in range(12):
+                        time.sleep(0.25)
+                        try:
+                            orders_rep = self.client.order_report()
+                            if isinstance(orders_rep, dict) and orders_rep.get("data"):
+                                for o in orders_rep.get("data", []):
+                                    if str(o.get("nOrdNo")) == str(sell_ord_no):
+                                        st = str(o.get("ordSt", "")).lower()
+                                        if st in ["complete", "traded"]:
+                                            sell_filled = True
+                                            break
+                                        elif st in ["rejected", "cancelled"]:
+                                            sell_ok = False
+                                            rej_rsn = o.get("rejRsn") or "RMS Margin / Limit Exceeded"
+                                            break
+                            if sell_filled or not sell_ok:
+                                break
+                        except Exception as rep_err:
+                            logger.warning(f"Order report check warning: {rep_err}")
+                    if not sell_filled and sell_ok:
+                        # Check once more or cancel unfilled SELL and unwind BUY
+                        sell_ok = False
+                        rej_rsn = "SELL leg did not reach complete status within 3.0s"
+                        try:
+                            self.client.cancel_order(order_id=str(sell_ord_no))
+                        except Exception:
+                            pass
 
                 if not sell_ok:
                     logger.error(f"[RMS_SAFEGUARD] SELL leg rejected ({rej_rsn}). Auto-unwinding BUY hedge wing immediately!")
@@ -3032,6 +3062,19 @@ class MasterQuantEngine:
             self.save_state()
 
     def square_off_position(self, reason="MANUAL_WEB_EXIT"):
+        if not hasattr(self, "squareoff_lock"):
+            self.squareoff_lock = threading.Lock()
+        if not self.squareoff_lock.acquire(blocking=False):
+            return False, "[CONCURRENCY_GUARD] Square-off already in progress."
+        try:
+            return self._square_off_position_locked(reason=reason)
+        finally:
+            try:
+                self.squareoff_lock.release()
+            except Exception:
+                pass
+
+    def _square_off_position_locked(self, reason="MANUAL_WEB_EXIT"):
         pos = self.state.get("active_position")
         if not pos:
             return False, "No active position."
@@ -3238,9 +3281,13 @@ class MasterQuantEngine:
                 outcome_tag = "🛑 STOP LOSS / EXIT"
 
             today_trades_done = self.state.get("today_wins", 0) + self.state.get("today_losses", 0)
-            if today_trades_done >= 2:
+            if self.state.get("today_losses", 0) >= 1 or today_trades_done >= 2:
                 self.state["circuit_breaker_active"] = True
-                self.status_message = "Daily Quota Complete (Max 2 Trades Reached). Market locked for today."
+                self.status_message = (
+                    "0-Loss Circuit Breaker Triggered: Trading stopped for today after loss."
+                    if self.state.get("today_losses", 0) >= 1
+                    else "Daily Quota Complete (Max 2 Trades Reached). Market locked for today."
+                )
             else:
                 self.state["circuit_breaker_active"] = False
                 self.status_message = f"Trade 1 Closed ({outcome_tag}). Scanning for Trade 2 if valid signal forms before 14:30."
