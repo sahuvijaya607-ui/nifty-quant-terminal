@@ -1782,15 +1782,19 @@ class MasterQuantEngine:
 
             if real_vix:
                 self.pulse["india_vix"] = real_vix
-            elif atm_call and atm_put:
-                c_ltp = float(atm_call.get("quote", {}).get("ltp", 0.0))
-                p_ltp = float(atm_put.get("quote", {}).get("ltp", 0.0))
-                straddle = c_ltp + p_ltp
-                # Straddle approx IV: IV ~ (Straddle / Spot) / sqrt(DTE/365) * sqrt(2*pi) * 100
-                vix_est = round((straddle / spot) * np.sqrt(365.0 / 5.0) * np.sqrt(np.pi / 2.0) * 100.0, 1)
-                self.pulse["india_vix"] = max(9.5, min(vix_est, 35.0))
             else:
-                self.pulse["india_vix"] = 16.0
+                atm_s = round(float(spot) / 50.0) * 50 if spot else 0
+                atm_call = next((c for c in chain.get("call", []) if int(float(c.get("strikePrice", 0) or 0)) == atm_s), None)
+                atm_put = next((p for p in chain.get("put", []) if int(float(p.get("strikePrice", 0) or 0)) == atm_s), None)
+                if atm_call and atm_put and spot:
+                    c_ltp = float(atm_call.get("quote", {}).get("ltp", 0.0))
+                    p_ltp = float(atm_put.get("quote", {}).get("ltp", 0.0))
+                    straddle = c_ltp + p_ltp
+                    # Straddle approx IV: IV ~ (Straddle / Spot) / sqrt(DTE/365) * sqrt(2*pi) * 100
+                    vix_est = round((straddle / spot) * np.sqrt(365.0 / 5.0) * np.sqrt(np.pi / 2.0) * 100.0, 1)
+                    self.pulse["india_vix"] = max(9.5, min(vix_est, 35.0))
+                else:
+                    self.pulse["india_vix"] = 16.0
             self.get_adaptive_wing_distance()
 
             self.pulse["calls_count"] = len(chain.get("call", []))
