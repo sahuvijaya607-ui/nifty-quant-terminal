@@ -2517,8 +2517,8 @@ class MasterQuantEngine:
                 msg = f"[GATE BLOCKED - RULE 5] Daily trade quota reached ({today_trades_done}/2 trades executed today)!"
                 logger.warning(msg)
                 return False, msg
-            if self.state.get("circuit_breaker_active"):
-                msg = "[GATE BLOCKED - RULE 5] Circuit breaker is active! Trading stopped for the day."
+            if self.state.get("circuit_breaker_active") or self.state.get("today_losses", 0) >= 1:
+                msg = "[GATE BLOCKED - RULE 5] 0-Loss Circuit Breaker active! Trading stopped for the day."
                 logger.warning(msg)
                 return False, msg
 
@@ -3237,6 +3237,10 @@ class MasterQuantEngine:
                     pos["last_exit_error"] = exit_failure_reason or "Broker fill timeout"
                     self.reconciliation_blocked = True
                     self.reconciliation_reason = f"Square-off order failed ({pos['last_exit_error']})"
+                    if short_filled_qty != long_filled_qty:
+                        self.manual_paused = True
+                        self.paused_reason = f"CRITICAL: Asymmetric exit fill (Short={short_filled_qty}, Long={long_filled_qty}). Auto-paused!"
+                        self.save_engine_mode()
                     self.save_state()
                 send_telegram_alert(
                     f"🚨 <b>CRITICAL EXIT FAILURE</b>: {fail_msg}\n"
