@@ -3220,14 +3220,15 @@ class MasterQuantEngine:
                 exit_failure_reason = str(exit_err)
                 logger.error(f"[EXIT_ERROR] Live squareoff order failed: {exit_err}")
 
-            # Active Order Verification: Check order report for fill confirmation
+            # Active Order Verification: Check order report for fill confirmation (up to 3.0s)
+            # Always check even if one leg's placement failed so asymmetric fills are detected!
             short_filled_qty = 0
             short_fill_prc = 0.0
             long_filled_qty = 0
             long_fill_prc = 0.0
 
-            if not exit_orders_failed:
-                for _ in range(6):
+            if sell_exit_ord_no or buy_exit_ord_no:
+                for _ in range(15):
                     time.sleep(0.2)
                     try:
                         rep = self.client.order_report()
@@ -3245,31 +3246,35 @@ class MasterQuantEngine:
                                     if st in ["complete", "traded"]:
                                         long_filled_qty = f_qty
                                         long_fill_prc = f_prc
-                        if short_filled_qty > 0 and long_filled_qty > 0:
+                        if (not sell_exit_ord_no or short_filled_qty > 0) and (not buy_exit_ord_no or long_filled_qty > 0):
                             break
                     except Exception as rep_chk_err:
                         logger.warning(f"[EXIT_REP_ERR] Error checking exit order report: {rep_chk_err}")
 
-            # Fix 1 SAFEGUARD: If exit order failed or timed out with zero confirmed fills,
-            # NEVER CLEAR ACTIVE POSITION! Keep OPEN and alert immediately!
+            # Fix 1 SAFEGUARD: If exit order failed, asymmetric fill, or timed out with zero confirmed fills,
+            # NEVER CLEAR ACTIVE POSITION AND AUTO-PAUSE to prevent 1-second duplicate square-off loops!
             confirmed_closed_qty = min(short_filled_qty, long_filled_qty) if (short_filled_qty > 0 and long_filled_qty > 0) else 0
 
-            if exit_orders_failed or (sell_exit_ord_no and buy_exit_ord_no and confirmed_closed_qty == 0):
-                fail_msg = f"Square-off failed at broker ({exit_failure_reason or 'Orders not filled on exchange'}). Retaining position OPEN!"
+            if exit_orders_failed or (short_filled_qty != long_filled_qty) or (sell_exit_ord_no and buy_exit_ord_no and confirmed_closed_qty == 0):
+                fail_msg = f"Square-off failed/asymmetric at broker ({exit_failure_reason or 'Orders not symmetrically filled'}). Auto-paused & retaining position OPEN!"
                 logger.critical(f"[SQUAREOFF_SAFETY_BLOCKED] {fail_msg}")
                 with self.state_lock:
-                    pos["exit_status"] = "SQUAREOFF_FAILED_RETRYING"
-                    pos["last_exit_error"] = exit_failure_reason or "Broker fill timeout"
+                    pos["exit_status"] = "ASYMMETRIC_EXIT_PAUSED" if short_filled_qty != long_filled_qty else "SQUAREOFF_FAILED_PAUSED"
+                    pos["last_exit_error"] = exit_failure_reason or "Broker fill timeout / asymmetric exit"
                     self.reconciliation_blocked = True
-                    self.reconciliation_reason = f"Square-off order failed ({pos['last_exit_error']})"
-                    if short_filled_qty != long_filled_qty:
-                        self.manual_paused = True
-                        self.paused_reason = f"CRITICAL: Asymmetric exit fill (Short={short_filled_qty}, Long={long_filled_qty}). Auto-paused!"
-                        self.save_engine_mode()
+                    self.reconciliation_reason = f"Square-off halt ({pos['last_exit_error']})"
+                    self.manual_paused = True
+                    self.paused_reason = (
+                        f"CRITICAL: Asymmetric exit fill (Short={short_filled_qty}, Long={long_filled_qty}). Auto-paused!"
+                        if short_filled_qty != long_filled_qty
+                        else f"CRITICAL: Square-off failed ({pos['last_exit_error']}). Auto-paused to prevent retry storm!"
+                    )
+                    self.save_engine_mode()
                     self.save_state()
                 send_telegram_alert(
-                    f"🚨 <b>CRITICAL EXIT FAILURE</b>: {fail_msg}\n"
-                    f"Position remains OPEN and protected by SL/Target monitors."
+                    f"🚨 <b>CRITICAL EXIT FAILURE — ENGINE AUTO-PAUSED</b>: {fail_msg}\n"
+                    f"Short Filled: {short_filled_qty} | Long Filled: {long_filled_qty}\n"
+                    f"Check Kotak Neo immediately!"
                 )
                 return False, fail_msg
 
@@ -3542,10 +3547,10 @@ class MasterQuantEngine:
         # 4. Stop Loss & Max Risk (-₹2,800 CAP)
         hard_cap = round(2800.0 * pos.get("lot_count", 1), 2)
         pos["hard_sl_cap"] = hard_cap
-        pos["sl_spread"] = entry_credit if pos.get("breakeven_active") else round(entry_credit * 1.60, 2)
+        sl_cut_spread = round(min(entry_credit * 1.60, entry_credit + (hard_cap / max(1, pos_qty))), 2)
+        pos["sl_spread"] = entry_credit if pos.get("breakeven_active") else sl_cut_spread
         pos["max_risk_inr"] = 0.0 if pos.get("breakeven_active") else round(min((entry_credit * 0.60) * pos_qty, hard_cap), 2)
         
-        sl_cut_spread = round(entry_credit * 1.60, 2)
         pos["sl_buffer_pts"] = max(0.0, round(sl_cut_spread - current_spread, 2))
         pos["sl_buffer_inr"] = max(0.0, round(pos["sl_buffer_pts"] * pos_qty, 2))
 
@@ -3566,6 +3571,8 @@ class MasterQuantEngine:
 
         # Exit conditions (Only for AUTO_ALGO trades, and NEVER from read-only HTTP /api/status)
         if not allow_exit:
+            return
+        if pos.get("exit_status") in ("SQUAREOFF_FAILED_PAUSED", "ASYMMETRIC_EXIT_PAUSED"):
             return
         target_spread = pos.get("target_spread") or pos.get("target_credit") or round(entry_credit * 0.60, 2)
         sl_spread = pos.get("sl_spread") or pos.get("stop_loss") or round(entry_credit * 1.60, 2)
