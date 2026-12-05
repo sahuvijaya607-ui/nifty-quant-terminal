@@ -2456,6 +2456,14 @@ class MasterQuantEngine:
             logger.warning(f"Failed to fetch live broker cash: {e}")
         return float(getattr(self, "account_free_cash", 50000.0) or 50000.0)
 
+    def get_effective_event_dates(self):
+        """Returns effective High-Impact Event Pause Dates (default macro dates + env + user state - unlocked)."""
+        default_dates = {"2026-12-09", "2026-12-10", "2027-01-13", "2027-02-01"}
+        unlocked = {str(d).strip() for d in (self.state.get("event_guard_unlocked_dates") or []) if str(d).strip()}
+        env_dates = {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()}
+        state_dates = {str(d).strip() for d in (self.state.get("event_pause_dates") or []) if str(d).strip()}
+        return (default_dates - unlocked) | env_dates | state_dates
+
     def trigger_trade(self, force=False, simulated_time=None):
         """
         Executes Margin-Safe Credit Spread:
@@ -2571,8 +2579,7 @@ class MasterQuantEngine:
                 logger.warning(msg)
                 return False, msg
 
-            event_pause_dates = {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()}
-            event_pause_dates.update(str(d).strip() for d in (self.state.get("event_pause_dates") or []) if str(d).strip())
+            event_pause_dates = self.get_effective_event_dates()
             today_str_gate = get_ist_now().strftime("%Y-%m-%d")
             if not force and today_str_gate in event_pause_dates:
                 msg = f"[GATE BLOCKED - EVENT_DAY] {today_str_gate} is marked as High-Impact Event Day (RBI/Budget/Fed). Auto-entry paused."
@@ -2764,9 +2771,25 @@ class MasterQuantEngine:
         order_status = "KOTAK_API_PENDING"
         if self.execution_mode == "LIVE" and self.authenticated and self.client:
             # HARD ANTI-RUNAWAY CAP: Never allow > 2 live entry attempts in a single day,
-            # even if prior attempts failed, unwound, or hit broker rejections.
+            # even if prior attempts failed, unwound, or Render restarted mid-day.
             with self.state_lock:
                 live_attempts = int(self.state.get("today_live_entry_attempts", 0))
+                if live_attempts < 2:
+                    try:
+                        rep_sync = self.client.order_report()
+                        if is_kotak_ok(rep_sync) and rep_sync.get("data"):
+                            today_orders = [
+                                o for o in rep_sync.get("data", [])
+                                if "NEOTRADEAPI" in str(o.get("ordSrc", ""))
+                                and "NIFTY" in str(o.get("trdSym", ""))
+                                and str(o.get("ordSt", "")).lower() in ("complete", "traded")
+                            ]
+                            broker_spread_count = len(today_orders) // 4
+                            if broker_spread_count >= 2:
+                                live_attempts = max(live_attempts, 2)
+                                self.state["today_live_entry_attempts"] = live_attempts
+                    except Exception:
+                        pass
                 if live_attempts >= 2:
                     self.manual_paused = True
                     self.paused_reason = f"ANTI-RUNAWAY LOCK: Max 2 live entry attempts reached today ({live_attempts}/2)."
@@ -4176,7 +4199,7 @@ def get_status():
         "reconciliation_reason": getattr(engine, "reconciliation_reason", ""),
         "reconciliation_blocked": getattr(engine, "reconciliation_blocked", False),
         "event_guard": (lambda _dates, _today: {"is_event_day": _today in _dates, "today": _today, "dates": sorted(_dates)})(
-            {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()} | {str(d).strip() for d in (engine.state.get("event_pause_dates") or []) if str(d).strip()},
+            engine.get_effective_event_dates(),
             get_ist_now().strftime("%Y-%m-%d"),
         ),
         "upcoming_news": (lambda _guarded, _today_dt, _exp: sorted(
@@ -4201,7 +4224,7 @@ def get_status():
             ],
             key=lambda x: x["date"],
         ))(
-            {d.strip() for d in os.getenv("EVENT_PAUSE_DATES", "").split(",") if d.strip()} | {str(d).strip() for d in (engine.state.get("event_pause_dates") or []) if str(d).strip()},
+            engine.get_effective_event_dates(),
             get_ist_now().date(),
             engine.pulse.get("next_expiry"),
         ),
@@ -4255,25 +4278,36 @@ def api_event_guard():
     target_date = str(data.get("date") or today_str).strip()
     with engine.state_lock:
         dates = [str(d).strip() for d in (engine.state.get("event_pause_dates") or []) if str(d).strip()]
+        unlocked = [str(d).strip() for d in (engine.state.get("event_guard_unlocked_dates") or []) if str(d).strip()]
+        effective = engine.get_effective_event_dates()
         if action == "toggle_today":
-            if today_str in dates:
+            if today_str in effective:
                 dates = [d for d in dates if d != today_str]
+                if today_str not in unlocked:
+                    unlocked.append(today_str)
                 is_on = False
             else:
-                dates.append(today_str)
+                if today_str not in dates:
+                    dates.append(today_str)
+                unlocked = [d for d in unlocked if d != today_str]
                 is_on = True
         elif action == "add":
             if target_date and target_date not in dates:
                 dates.append(target_date)
-            is_on = today_str in dates
+            unlocked = [d for d in unlocked if d != target_date]
+            is_on = today_str in (engine.get_effective_event_dates() | {target_date})
         elif action == "remove":
             dates = [d for d in dates if d != target_date]
-            is_on = today_str in dates
+            if target_date and target_date not in unlocked:
+                unlocked.append(target_date)
+            is_on = today_str in (engine.get_effective_event_dates() - {target_date})
         else:
-            is_on = today_str in dates
+            is_on = today_str in effective
         engine.state["event_pause_dates"] = sorted(set(dates))
+        engine.state["event_guard_unlocked_dates"] = sorted(set(unlocked))
         engine.save_state()
-    return jsonify({"success": True, "is_event_day": is_on, "today": today_str, "dates": engine.state["event_pause_dates"]})
+    effective_after = sorted(engine.get_effective_event_dates())
+    return jsonify({"success": True, "is_event_day": (today_str in effective_after), "today": today_str, "dates": effective_after})
 
 
 @app.route("/api/replay/control", methods=["POST"])
