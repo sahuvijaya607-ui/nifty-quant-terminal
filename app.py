@@ -3790,13 +3790,8 @@ def get_status():
     is_mkt_open = (datetime.strptime("09:15", "%H:%M").time() <= now_t <= datetime.strptime("15:30", "%H:%M").time()) and (now_dt.weekday() < 5)
     is_pre_mkt = (datetime.strptime("08:50", "%H:%M").time() <= now_t < datetime.strptime("09:15", "%H:%M").time()) and (now_dt.weekday() < 5)
 
-    # High-Frequency Live / Pre-Market Refresh: Ensure fresh Kotak Neo tick on user poll
-    now_ts = time.time()
-    if (is_mkt_open or is_pre_mkt) and (now_ts - getattr(engine, "last_api_poll", 0) >= (1.0 if is_mkt_open else 2.0)):
-        try:
-            engine.poll_kotak_neo(force=False)
-        except Exception as poll_e:
-            pass
+    # /api/status is strictly non-blocking & read-only: background _live_engine_loop()
+    # already polls Kotak Neo every 1.0s. Never block HTTP worker threads on broker I/O!
 
     spot = float(engine.pulse.get("spot") or 25300.0)
     prev = float(engine.pulse.get("prev_close") or 25200.0)
