@@ -327,26 +327,48 @@ class MasterQuantEngine:
                 t_now = now_dt.time()
                 is_mkt = (datetime.strptime("09:15", "%H:%M").time() <= t_now <= datetime.strptime("15:30", "%H:%M").time()) and (now_dt.weekday() < 5)
                 is_pre = (datetime.strptime("08:50", "%H:%M").time() <= t_now < datetime.strptime("09:15", "%H:%M").time()) and (now_dt.weekday() < 5)
-                if (is_mkt or is_pre) and self.authenticated and self.client:
-                    sq = self.client.quotes(instrument_tokens=[{'instrument_token': 'Nifty 50', 'exchange_segment': 'nse_cm'}])
-                    if isinstance(sq, list) and len(sq) > 0:
-                        s_ltp = float(sq[0].get("ltp", 0.0) or 0.0)
-                        if s_ltp > 0:
-                            self.pulse["spot"] = s_ltp
-                            ohlc = sq[0].get("ohlc") or {}
-                            prev_c = float(ohlc.get("close", 0.0) or 0.0)
-                            if prev_c > 0:
-                                self.pulse["prev_close"] = prev_c
-                            self.pulse["chain_updated_at"] = now_dt.strftime("%H:%M:%S IST")
-                            base_e9 = getattr(self, "base_ema9", self.pulse.get("ema9", s_ltp))
-                            base_e20 = getattr(self, "base_ema20", self.pulse.get("ema20", s_ltp))
-                            base_e50 = getattr(self, "base_ema50", self.pulse.get("ema50", s_ltp))
-                            self.pulse["ema9"] = round(s_ltp * (2.0 / 10.0) + base_e9 * (1.0 - 2.0 / 10.0), 2)
-                            self.pulse["ema20"] = round(s_ltp * (2.0 / 21.0) + base_e20 * (1.0 - 2.0 / 21.0), 2)
-                            self.pulse["ema50"] = round(s_ltp * (2.0 / 51.0) + base_e50 * (1.0 - 2.0 / 51.0), 2)
+                if is_mkt or is_pre:
+                    s_ltp = 0.0
+                    prev_c = 0.0
+                    if self.authenticated and self.client:
+                        try:
+                            sq = self.client.quotes(instrument_tokens=[{'instrument_token': 'Nifty 50', 'exchange_segment': 'nse_cm'}])
+                            if isinstance(sq, list) and len(sq) > 0:
+                                s_ltp = float(sq[0].get("ltp", 0.0) or 0.0)
+                                ohlc = sq[0].get("ohlc") or {}
+                                prev_c = float(ohlc.get("close", 0.0) or 0.0)
+                        except Exception as q_err:
+                            self.spot_feeder_err = str(q_err)[:80]
+                    if s_ltp <= 0:
+                        try:
+                            yr = requests.get(
+                                "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1m&range=1d",
+                                timeout=3.0,
+                                headers={"User-Agent": "Mozilla/5.0"},
+                            )
+                            if yr.status_code == 200:
+                                meta = (yr.json().get("chart", {}).get("result") or [{}])[0].get("meta", {})
+                                s_ltp = float(meta.get("regularMarketPrice", 0.0) or 0.0)
+                                prev_c = float(meta.get("chartPreviousClose", 0.0) or prev_c)
+                        except Exception as y_err:
+                            self.spot_feeder_err = str(y_err)[:80]
+                    if s_ltp > 0:
+                        self.pulse["spot"] = round(s_ltp, 2)
+                        if prev_c > 0:
+                            self.pulse["prev_close"] = round(prev_c, 2)
+                        self.pulse["chain_updated_at"] = now_dt.strftime("%H:%M:%S IST")
+                        self.spot_feeder_last_ok = time.time()
+                        self.spot_feeder_err = ""
+                        base_e9 = getattr(self, "base_ema9", self.pulse.get("ema9", s_ltp))
+                        base_e20 = getattr(self, "base_ema20", self.pulse.get("ema20", s_ltp))
+                        base_e50 = getattr(self, "base_ema50", self.pulse.get("ema50", s_ltp))
+                        self.pulse["ema9"] = round(s_ltp * (2.0 / 10.0) + base_e9 * (1.0 - 2.0 / 10.0), 2)
+                        self.pulse["ema20"] = round(s_ltp * (2.0 / 21.0) + base_e20 * (1.0 - 2.0 / 21.0), 2)
+                        self.pulse["ema50"] = round(s_ltp * (2.0 / 51.0) + base_e50 * (1.0 - 2.0 / 51.0), 2)
                 time.sleep(1.0 if (is_mkt or is_pre) else 10.0)
-            except Exception:
-                time.sleep(2.0)
+            except Exception as sf_err:
+                self.spot_feeder_err = str(sf_err)[:80]
+                time.sleep(1.0)
 
     def _keepalive_loop(self):
         """
@@ -3759,7 +3781,7 @@ engine = MasterQuantEngine()
 @app.before_request
 def ensure_engine_workers():
     """Failsafe: Guarantees background trading daemons run continuously inside Gunicorn workers."""
-    if not hasattr(engine, "live_daemon_thread") or not engine.live_daemon_thread.is_alive() or not getattr(engine, "watchdog_thread", None) or not engine.watchdog_thread.is_alive():
+    if not hasattr(engine, "live_daemon_thread") or not engine.live_daemon_thread.is_alive() or not getattr(engine, "watchdog_thread", None) or not engine.watchdog_thread.is_alive() or not getattr(engine, "spot_feeder_thread", None) or not engine.spot_feeder_thread.is_alive():
         engine.start_background_workers()
 
 
@@ -3786,7 +3808,7 @@ def api_ping():
 
 @app.route("/api/health")
 def health():
-    if not hasattr(engine, "live_daemon_thread") or not engine.live_daemon_thread.is_alive() or not getattr(engine, "watchdog_thread", None) or not engine.watchdog_thread.is_alive():
+    if not hasattr(engine, "live_daemon_thread") or not engine.live_daemon_thread.is_alive() or not getattr(engine, "watchdog_thread", None) or not engine.watchdog_thread.is_alive() or not getattr(engine, "spot_feeder_thread", None) or not engine.spot_feeder_thread.is_alive():
         engine.start_background_workers()
     now_ts = time.time()
 
@@ -3804,6 +3826,9 @@ def health():
         "uptime_sec": uptime_sec,
         "worker_alive": worker_alive,
         "watchdog_alive": watchdog_alive,
+        "spot_feeder_alive": bool(getattr(engine, "spot_feeder_thread", None) and engine.spot_feeder_thread.is_alive()),
+        "spot_feeder_age_sec": round(now_ts - getattr(engine, "spot_feeder_last_ok", 0), 1),
+        "spot_feeder_err": getattr(engine, "spot_feeder_err", ""),
         "memory_mb": mem_mb,
         "memory_limit_mb": 512,
         "memory_usage_pct": mem_pct,
