@@ -320,7 +320,7 @@ class MasterQuantEngine:
             logger.info("[ENGINE] Started 1s dedicated spot_feeder_thread in worker process.")
 
     def _spot_feeder_loop(self):
-        """Dedicated 1s lightweight Nifty 50 spot quote feeder — never blocked by 30s option_chain timeouts."""
+        """Dedicated 1s lightweight Nifty 50 spot quote feeder — uses fast Yahoo ^NSEI (2.5s timeout) first so 30s Kotak hangs never freeze Spot."""
         while True:
             try:
                 now_dt = get_ist_now()
@@ -330,28 +330,27 @@ class MasterQuantEngine:
                 if is_mkt or is_pre:
                     s_ltp = 0.0
                     prev_c = 0.0
-                    if self.authenticated and self.client:
+                    try:
+                        yr = requests.get(
+                            "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1m&range=1d",
+                            timeout=2.5,
+                            headers={"User-Agent": "Mozilla/5.0"},
+                        )
+                        if yr.status_code == 200:
+                            meta = (yr.json().get("chart", {}).get("result") or [{}])[0].get("meta", {})
+                            s_ltp = float(meta.get("regularMarketPrice", 0.0) or 0.0)
+                            prev_c = float(meta.get("chartPreviousClose", 0.0) or 0.0)
+                    except Exception as y_err:
+                        self.spot_feeder_err = str(y_err)[:80]
+                    if s_ltp <= 0 and self.authenticated and self.client:
                         try:
                             sq = self.client.quotes(instrument_tokens=[{'instrument_token': 'Nifty 50', 'exchange_segment': 'nse_cm'}])
                             if isinstance(sq, list) and len(sq) > 0:
                                 s_ltp = float(sq[0].get("ltp", 0.0) or 0.0)
                                 ohlc = sq[0].get("ohlc") or {}
-                                prev_c = float(ohlc.get("close", 0.0) or 0.0)
+                                prev_c = float(ohlc.get("close", 0.0) or prev_c)
                         except Exception as q_err:
                             self.spot_feeder_err = str(q_err)[:80]
-                    if s_ltp <= 0:
-                        try:
-                            yr = requests.get(
-                                "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1m&range=1d",
-                                timeout=3.0,
-                                headers={"User-Agent": "Mozilla/5.0"},
-                            )
-                            if yr.status_code == 200:
-                                meta = (yr.json().get("chart", {}).get("result") or [{}])[0].get("meta", {})
-                                s_ltp = float(meta.get("regularMarketPrice", 0.0) or 0.0)
-                                prev_c = float(meta.get("chartPreviousClose", 0.0) or prev_c)
-                        except Exception as y_err:
-                            self.spot_feeder_err = str(y_err)[:80]
                     if s_ltp > 0:
                         self.pulse["spot"] = round(s_ltp, 2)
                         if prev_c > 0:
