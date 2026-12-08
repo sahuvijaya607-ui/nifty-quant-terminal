@@ -1216,7 +1216,16 @@ class MasterQuantEngine:
                     logger.warning(f"[POLL_REJECT_AUTH] Kotak session expired ({err_msg}). Re-authenticating...")
                     self.authenticate()
                 logger.warning(f"[POLL_REJECT] Kotak option chain {err_msg}. Retaining live PCR {self.pulse.get('pcr')}.")
-                self.last_api_poll = now + 2.0
+                try:
+                    sq = self.client.quotes(instrument_tokens=[{'instrument_token': 'Nifty 50', 'exchange_segment': 'nse_cm'}])
+                    if isinstance(sq, list) and len(sq) > 0:
+                        s_ltp = float(sq[0].get("ltp", 0.0) or 0.0)
+                        if s_ltp > 0:
+                            self.pulse["spot"] = s_ltp
+                            self.pulse["chain_updated_at"] = now_dt.strftime("%H:%M:%S IST")
+                except Exception:
+                    pass
+                self.last_api_poll = now
                 return
 
             calls = chain.get("call", [])
@@ -1768,15 +1777,17 @@ class MasterQuantEngine:
                         self.reconciliation_blocked = True
                         self.reconciliation_reason = f"Broker reconciliation exception: {recon_err}"
 
-            # Upgrade 5: Real Live India VIX from Kotak Neo Quotes API
-            real_vix = None
-            if self.client and self.authenticated and self.execution_mode == "LIVE":
+            # Upgrade 5: Real Live India VIX from Kotak Neo Quotes API (cached 15s to prevent 1s polling lag)
+            real_vix = getattr(self, "_cached_real_vix", None)
+            if self.client and self.authenticated and self.execution_mode == "LIVE" and (now - getattr(self, "_last_vix_poll", 0.0) >= 15.0):
+                self._last_vix_poll = now
                 try:
                     v_quote = self.client.quotes(instrument_tokens=[{'instrument_token': 'INDIA VIX', 'exchange_segment': 'nse_cm'}])
                     if isinstance(v_quote, list) and len(v_quote) > 0:
                         v_ltp = float(v_quote[0].get("ltp", 0.0) or 0.0)
                         if v_ltp > 0:
                             real_vix = round(v_ltp, 2)
+                            self._cached_real_vix = real_vix
                 except Exception as v_err:
                     logger.warning(f"Notice: Failed to fetch live India VIX quote: {v_err}")
 
