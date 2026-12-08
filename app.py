@@ -314,6 +314,40 @@ class MasterQuantEngine:
             self.replay_thread = threading.Thread(target=self._replay_loop, daemon=True)
             self.replay_thread.start()
 
+        if not hasattr(self, "spot_feeder_thread") or not self.spot_feeder_thread.is_alive():
+            self.spot_feeder_thread = threading.Thread(target=self._spot_feeder_loop, daemon=True)
+            self.spot_feeder_thread.start()
+            logger.info("[ENGINE] Started 1s dedicated spot_feeder_thread in worker process.")
+
+    def _spot_feeder_loop(self):
+        """Dedicated 1s lightweight Nifty 50 spot quote feeder — never blocked by 30s option_chain timeouts."""
+        while True:
+            try:
+                now_dt = get_ist_now()
+                t_now = now_dt.time()
+                is_mkt = (datetime.strptime("09:15", "%H:%M").time() <= t_now <= datetime.strptime("15:30", "%H:%M").time()) and (now_dt.weekday() < 5)
+                is_pre = (datetime.strptime("08:50", "%H:%M").time() <= t_now < datetime.strptime("09:15", "%H:%M").time()) and (now_dt.weekday() < 5)
+                if (is_mkt or is_pre) and self.authenticated and self.client:
+                    sq = self.client.quotes(instrument_tokens=[{'instrument_token': 'Nifty 50', 'exchange_segment': 'nse_cm'}])
+                    if isinstance(sq, list) and len(sq) > 0:
+                        s_ltp = float(sq[0].get("ltp", 0.0) or 0.0)
+                        if s_ltp > 0:
+                            self.pulse["spot"] = s_ltp
+                            ohlc = sq[0].get("ohlc") or {}
+                            prev_c = float(ohlc.get("close", 0.0) or 0.0)
+                            if prev_c > 0:
+                                self.pulse["prev_close"] = prev_c
+                            self.pulse["chain_updated_at"] = now_dt.strftime("%H:%M:%S IST")
+                            base_e9 = getattr(self, "base_ema9", self.pulse.get("ema9", s_ltp))
+                            base_e20 = getattr(self, "base_ema20", self.pulse.get("ema20", s_ltp))
+                            base_e50 = getattr(self, "base_ema50", self.pulse.get("ema50", s_ltp))
+                            self.pulse["ema9"] = round(s_ltp * (2.0 / 10.0) + base_e9 * (1.0 - 2.0 / 10.0), 2)
+                            self.pulse["ema20"] = round(s_ltp * (2.0 / 21.0) + base_e20 * (1.0 - 2.0 / 21.0), 2)
+                            self.pulse["ema50"] = round(s_ltp * (2.0 / 51.0) + base_e50 * (1.0 - 2.0 / 51.0), 2)
+                time.sleep(1.0 if (is_mkt or is_pre) else 10.0)
+            except Exception:
+                time.sleep(2.0)
+
     def _keepalive_loop(self):
         """
         Autonomous Render Anti-Sleep Daemon:
@@ -1294,10 +1328,17 @@ class MasterQuantEngine:
                 self.pulse["ema50"] = base_e50
             self.pulse["daily_ema20"] = base_daily
 
-            # Live Option Chain OI & High-Precision PCR (Sanitized & Bounded)
+            # Live Option Chain OI & High-Precision PCR (Sanitized against Kotak 1e18 overflow garbage OI!)
             if calls or puts:
-                total_call_oi = sum(int(c.get("oi", {}).get("cur") or 0) for c in calls)
-                total_put_oi = sum(int(p.get("oi", {}).get("cur") or 0) for p in puts)
+                def _clean_oi(val):
+                    try:
+                        v = int(float(val or 0))
+                        return v if 0 <= v <= 100_000_000 else 0
+                    except Exception:
+                        return 0
+
+                total_call_oi = sum(_clean_oi(c.get("oi", {}).get("cur")) for c in calls)
+                total_put_oi = sum(_clean_oi(p.get("oi", {}).get("cur")) for p in puts)
                 if total_call_oi > 0:
                     self.pulse["total_call_oi"] = total_call_oi
                     self.pulse["total_put_oi"] = total_put_oi
@@ -1308,8 +1349,13 @@ class MasterQuantEngine:
                 # GLITCH FIX: If total_call_oi <= 0, RETAIN existing self.pulse["pcr"]! NEVER default to 1.05!
 
                 # Intraday Fresh Change in OI PCR (Today's live build-up)
-                call_oi_chg = sum(int(c.get("oi", {}).get("cur") or 0) - int(c.get("oi", {}).get("prev") or 0) for c in calls)
-                put_oi_chg = sum(int(p.get("oi", {}).get("cur") or 0) - int(p.get("oi", {}).get("prev") or 0) for p in puts)
+                def _clean_oi_chg(oi_obj):
+                    cur_v = _clean_oi(oi_obj.get("cur"))
+                    prev_v = _clean_oi(oi_obj.get("prev"))
+                    return (cur_v - prev_v) if (cur_v > 0 and prev_v > 0) else 0
+
+                call_oi_chg = sum(_clean_oi_chg(c.get("oi", {})) for c in calls)
+                put_oi_chg = sum(_clean_oi_chg(p.get("oi", {})) for p in puts)
                 if call_oi_chg != 0 or put_oi_chg != 0:
                     self.pulse["call_oi_chg"] = call_oi_chg
                     self.pulse["put_oi_chg"] = put_oi_chg
@@ -1323,8 +1369,8 @@ class MasterQuantEngine:
 
                 # Active Core Strikes PCR (ATM +/- 500 pts)
                 atm = int(round(spot / 50.0) * 50)
-                c_oi_core = sum(int(c.get("oi", {}).get("cur", 0)) for c in calls if abs(float(c.get("inst", {}).get("strkPrc", 0)) - atm) <= 500)
-                p_oi_core = sum(int(p.get("oi", {}).get("cur", 0)) for p in puts if abs(float(p.get("inst", {}).get("strkPrc", 0)) - atm) <= 500)
+                c_oi_core = sum(_clean_oi(c.get("oi", {}).get("cur")) for c in calls if abs(float(c.get("inst", {}).get("strkPrc", 0)) - atm) <= 500)
+                p_oi_core = sum(_clean_oi(p.get("oi", {}).get("cur")) for p in puts if abs(float(p.get("inst", {}).get("strkPrc", 0)) - atm) <= 500)
                 if c_oi_core > 0:
                     raw_core_pcr = round(p_oi_core / c_oi_core, 3)
                     self.pulse["pcr_core_atm"] = min(max(raw_core_pcr, 0.05), 5.0)
