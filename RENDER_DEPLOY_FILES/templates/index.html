@@ -2017,13 +2017,23 @@
             }
         }
 
-        // Real-Time Polling & Rendering
+        // Real-Time Polling & Rendering (Timeout-protected so UI never freezes on network hiccups)
+        async function fetchWithTimeout(url, opts = {}, timeoutMs = 8000) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                return await fetch(url, { ...opts, signal: controller.signal });
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
         let isFetchingStatus = false;
         async function fetchStatus() {
             if (isFetchingStatus) return;
             isFetchingStatus = true;
             try {
-                const res = await fetch('/api/status');
+                const res = await fetchWithTimeout('/api/status', {}, 8000);
                 const data = await res.json();
                 renderUI(data);
                 if (data.audio_event) {
@@ -2041,7 +2051,7 @@
             if (isFetchingTrades) return;
             isFetchingTrades = true;
             try {
-                const res = await fetch('/api/trades');
+                const res = await fetchWithTimeout('/api/trades', {}, 8000);
                 const trades = await res.json();
                 renderTradesTable(trades);
             } catch (err) {
@@ -2060,7 +2070,7 @@
             if (isFetchingOrders) return;
             isFetchingOrders = true;
             try {
-                const res = await fetch('/api/orders');
+                const res = await fetchWithTimeout('/api/orders', {}, 10000);
                 const data = await res.json();
                 if (data && data.orders) {
                     allOrdersData = data.orders;
@@ -2213,6 +2223,9 @@
         function renderUpcomingNews(events) {
             const grid = document.getElementById('upcoming-news-grid');
             if (!grid) return;
+            const newsKey = JSON.stringify(events || []);
+            if (window._lastUpcomingNewsJson === newsKey) return;
+            window._lastUpcomingNewsJson = newsKey;
             if (!events || events.length === 0) {
                 grid.innerHTML = '<div class="text-slate-400 text-xs col-span-full">No upcoming high-impact events scheduled.</div>';
                 return;
