@@ -1350,7 +1350,24 @@ class MasterQuantEngine:
             self.pulse["daily_ema20"] = base_daily
 
             # Live Option Chain OI & High-Precision PCR (Sanitized against Kotak 1e18 overflow garbage OI!)
-            if calls or puts:
+            # On Expiry Day, fetch current-week expiry OI every 10s for accurate market PCR while keeping next-week expiry for trade strikes!
+            pcr_calls, pcr_puts = calls, puts
+            nearest_exp = getattr(self, "_cached_nearest_expiry", None)
+            if self.pulse.get("is_expiry_rolled") and nearest_exp:
+                if force or not getattr(self, "_cached_pcr_calls", None) or (now - getattr(self, "_last_pcr_expiry_poll", 0.0) >= 10.0):
+                    self._last_pcr_expiry_poll = now
+                    try:
+                        pcr_ch = self.client.option_chain(exchange="nse_fo", underlying="NIFTY", expiry=nearest_exp)
+                        if is_kotak_ok(pcr_ch) and (pcr_ch.get("call") or pcr_ch.get("put")):
+                            self._cached_pcr_calls = pcr_ch.get("call", [])
+                            self._cached_pcr_puts = pcr_ch.get("put", [])
+                    except Exception:
+                        pass
+                if getattr(self, "_cached_pcr_calls", None) or getattr(self, "_cached_pcr_puts", None):
+                    pcr_calls = self._cached_pcr_calls or calls
+                    pcr_puts = self._cached_pcr_puts or puts
+
+            if pcr_calls or pcr_puts:
                 def _clean_oi(val):
                     try:
                         v = int(float(val or 0))
@@ -1358,8 +1375,8 @@ class MasterQuantEngine:
                     except Exception:
                         return 0
 
-                total_call_oi = sum(_clean_oi(c.get("oi", {}).get("cur")) for c in calls)
-                total_put_oi = sum(_clean_oi(p.get("oi", {}).get("cur")) for p in puts)
+                total_call_oi = sum(_clean_oi(c.get("oi", {}).get("cur")) for c in pcr_calls)
+                total_put_oi = sum(_clean_oi(p.get("oi", {}).get("cur")) for p in pcr_puts)
                 if total_call_oi > 0:
                     self.pulse["total_call_oi"] = total_call_oi
                     self.pulse["total_put_oi"] = total_put_oi
@@ -1375,8 +1392,8 @@ class MasterQuantEngine:
                     prev_v = _clean_oi(oi_obj.get("prev"))
                     return (cur_v - prev_v) if (cur_v > 0 and prev_v > 0) else 0
 
-                call_oi_chg = sum(_clean_oi_chg(c.get("oi", {})) for c in calls)
-                put_oi_chg = sum(_clean_oi_chg(p.get("oi", {})) for p in puts)
+                call_oi_chg = sum(_clean_oi_chg(c.get("oi", {})) for c in pcr_calls)
+                put_oi_chg = sum(_clean_oi_chg(p.get("oi", {})) for p in pcr_puts)
                 if call_oi_chg != 0 or put_oi_chg != 0:
                     self.pulse["call_oi_chg"] = call_oi_chg
                     self.pulse["put_oi_chg"] = put_oi_chg
@@ -1390,8 +1407,8 @@ class MasterQuantEngine:
 
                 # Active Core Strikes PCR (ATM +/- 500 pts)
                 atm = int(round(spot / 50.0) * 50)
-                c_oi_core = sum(_clean_oi(c.get("oi", {}).get("cur")) for c in calls if abs(float(c.get("inst", {}).get("strkPrc", 0)) - atm) <= 500)
-                p_oi_core = sum(_clean_oi(p.get("oi", {}).get("cur")) for p in puts if abs(float(p.get("inst", {}).get("strkPrc", 0)) - atm) <= 500)
+                c_oi_core = sum(_clean_oi(c.get("oi", {}).get("cur")) for c in pcr_calls if abs(float(c.get("inst", {}).get("strkPrc", 0)) - atm) <= 500)
+                p_oi_core = sum(_clean_oi(p.get("oi", {}).get("cur")) for p in pcr_puts if abs(float(p.get("inst", {}).get("strkPrc", 0)) - atm) <= 500)
                 if c_oi_core > 0:
                     raw_core_pcr = round(p_oi_core / c_oi_core, 3)
                     self.pulse["pcr_core_atm"] = min(max(raw_core_pcr, 0.05), 5.0)
