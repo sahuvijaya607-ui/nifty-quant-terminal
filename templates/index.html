@@ -651,6 +651,10 @@
                         <span>LIVE 2s:</span>
                         <strong id="chain-live-time" class="text-white">SYNCING...</strong>
                     </span>
+                    <button id="toggle-chain-btn" onclick="toggleOptionChain()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition active:scale-95" title="Show/Hide 31-Strike Option Chain (Hidden by default for ultra-fast live ticks)">
+                        <i class="fa-solid fa-table-list text-blue-400"></i>
+                        <span id="toggle-chain-text">Show Option Chain</span>
+                    </button>
                     <button onclick="focusAtmStrike()" class="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition active:scale-95" title="Scroll directly to ATM Strike">
                         <i class="fa-solid fa-crosshairs text-amber-400"></i>
                         <span>Focus ATM</span>
@@ -664,7 +668,7 @@
                 </div>
             </div>
 
-            <div class="overflow-x-auto rounded-xl border border-slate-800/80">
+            <div id="option-chain-wrapper" class="hidden overflow-x-auto rounded-xl border border-slate-800/80">
                 <table class="w-full text-sm text-center mono whitespace-nowrap">
                     <thead>
                         <tr class="text-xs uppercase font-extrabold tracking-wider border-b border-slate-800">
@@ -2029,11 +2033,21 @@
         }
 
         let isFetchingStatus = false;
+        window.showOptionChain = false;
+        function toggleOptionChain() {
+            window.showOptionChain = !window.showOptionChain;
+            const wrap = document.getElementById('option-chain-wrapper');
+            const txt = document.getElementById('toggle-chain-text');
+            if (wrap) wrap.classList.toggle('hidden', !window.showOptionChain);
+            if (txt) txt.innerText = window.showOptionChain ? 'Hide Option Chain' : 'Show Option Chain';
+            if (window.showOptionChain) fetchStatus();
+        }
         async function fetchStatus() {
             if (isFetchingStatus) return;
             isFetchingStatus = true;
             try {
-                const res = await fetchWithTimeout('/api/status', {}, 8000);
+                const statusUrl = window.showOptionChain ? '/api/status?include_chain=1' : '/api/status';
+                const res = await fetchWithTimeout(statusUrl, {}, 8000);
                 const data = await res.json();
                 renderUI(data);
                 if (data.audio_event) {

@@ -1200,14 +1200,36 @@ class MasterQuantEngine:
         self.feeder_mode = "LIVE" if (is_mkt_open or is_pre_mkt) else "CLOSED"
 
         try:
-            # Expiry-Day Auto-Rollover (Backtest 1:1 Parity: exp > today_str):
-            # On expiry day (e.g. 2026-12-01), skip 0-DTE and fetch NEXT weekly expiry (2026-12-08)!
-            today_str = now_dt.strftime("%Y-%m-%d")
-            target_exp = self.resolve_target_expiry(today_str)
-            if target_exp:
-                chain = self.client.option_chain(exchange="nse_fo", underlying="NIFTY", expiry=target_exp)
+            # 1. Fast Nifty 50 Spot Quote FIRST (~0.2s) so live spot NEVER freezes if option_chain stalls!
+            if is_mkt_open or is_pre_mkt or force:
+                try:
+                    sq_fast = self.client.quotes(instrument_tokens=[{'instrument_token': 'Nifty 50', 'exchange_segment': 'nse_cm'}])
+                    if isinstance(sq_fast, list) and len(sq_fast) > 0:
+                        s_ltp_fast = float(sq_fast[0].get("ltp", 0.0) or 0.0)
+                        if s_ltp_fast > 0:
+                            self.pulse["spot"] = s_ltp_fast
+                            self.pulse["chain_updated_at"] = now_dt.strftime("%H:%M:%S IST")
+                except Exception:
+                    pass
+
+            # 2. Smart Option Chain Polling: 1.5s when position OPEN or near 5m close; 4.0s when idle scanning
+            near_candle_close = (now_dt.minute % 5 == 4 and now_dt.second >= 45) or (now_dt.minute % 5 == 0 and now_dt.second <= 20)
+            chain_interval = 1.5 if (self.state.get("active_position") or near_candle_close) else 4.0
+            cached_chain = self.pulse.get("option_chain")
+            need_chain_fetch = force or not cached_chain or (now - getattr(self, "_last_chain_fetch_ts", 0.0) >= chain_interval)
+
+            if need_chain_fetch:
+                self._last_chain_fetch_ts = now
+                # Expiry-Day Auto-Rollover (Backtest 1:1 Parity: exp > today_str):
+                # On expiry day (e.g. 2026-12-01), skip 0-DTE and fetch NEXT weekly expiry (2026-12-08)!
+                today_str = now_dt.strftime("%Y-%m-%d")
+                target_exp = self.resolve_target_expiry(today_str)
+                if target_exp:
+                    chain = self.client.option_chain(exchange="nse_fo", underlying="NIFTY", expiry=target_exp)
+                else:
+                    chain = self.client.option_chain(exchange="nse_fo", underlying="NIFTY")
             else:
-                chain = self.client.option_chain(exchange="nse_fo", underlying="NIFTY")
+                chain = cached_chain
 
             if not is_kotak_ok(chain) or not isinstance(chain, dict) or (isinstance(chain, dict) and chain.get("code") == 429):
                 err_msg = str(chain.get("message") or chain.get("error") or chain.get("fault") or "Non-OK")
@@ -3870,8 +3892,9 @@ def get_status():
     free_cash = round(cur_equity - margin_used, 2)
     roi_today_pct = round((total_net_pnl / real_funds) * 100.0, 2) if real_funds > 0 else 0.0
 
-    # Option Chain & PCR table
-    chain_table = engine.get_clean_option_chain_table()
+    # Option Chain table (only build 31-strike Greeks payload when requested; saves ~30KB/sec!)
+    include_chain = request.args.get("include_chain", "0") == "1"
+    chain_table = engine.get_clean_option_chain_table() if include_chain else []
 
     # Replay state
     replay_info = {
